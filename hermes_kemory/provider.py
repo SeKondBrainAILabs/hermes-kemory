@@ -116,6 +116,10 @@ def _no_fields() -> list[dict[str, Any]]:
     return []
 
 
+def _no_status() -> dict[str, Any]:
+    return {}
+
+
 class KemoryMemoryProvider(MemoryProvider):
     """Recall and memory tools backed by the Kemory API.
 
@@ -202,7 +206,7 @@ class KemoryMemoryProvider(MemoryProvider):
             merged[key] = value
         write_private_json(Path(hermes_home) / CONFIG_FILENAME, merged)
 
-    @_never_raises(dict)
+    @_never_raises(_no_status)
     def get_status_config(self, provider_config: dict[str, Any]) -> dict[str, Any]:
         """What `hermes memory status` shows. Sends nothing and reads no file."""
         client, config = self._client, self._config
