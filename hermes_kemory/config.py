@@ -1,7 +1,8 @@
 """Settings for the Kemory provider.
 
-The API key, URL and organisation pin come from Hermes's secret scope; everything else comes from
-$HERMES_HOME/kemory.json. No other file is read.
+The API key comes only from Hermes's secret scope. The URL and organisation pin come from the secret
+scope first, then $HERMES_HOME/kemory.json; the URL has a built-in default. Every other setting
+comes from kemory.json. No other file is read.
 """
 
 import json
@@ -58,7 +59,7 @@ class KemoryConfig:
 def read_config_file(hermes_home: str) -> dict[str, Any]:
     """Return the parsed kemory.json object, or {} when it is missing or not a JSON object."""
     try:
-        parsed = json.loads((Path(hermes_home) / CONFIG_FILENAME).read_text(encoding="utf-8"))
+        parsed = json.loads((Path(hermes_home) / CONFIG_FILENAME).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(parsed, dict):
@@ -75,7 +76,7 @@ def load_config(hermes_home: str) -> KemoryConfig:
         )
 
     file_values = read_config_file(hermes_home)
-    base_url = _base_url(_secret(URL_ENV) or _text(file_values.get("base_url")) or DEFAULT_BASE_URL)
+    base_url = _resolve_base_url(file_values)
     org_pin = _secret(ORG_ID_ENV) or _text(file_values.get("org_id")) or None
 
     return KemoryConfig(
@@ -91,6 +92,18 @@ def load_config(hermes_home: str) -> KemoryConfig:
         capture_min_new_prompts=_integer(file_values, "capture_min_new_prompts", 3, 1, 12),
         context_max_chars=_integer(file_values, "context_max_chars", 4000, 500, None),
     )
+
+
+def load_base_url(hermes_home: str) -> str:
+    """Return the URL a session in this Hermes home would use, without needing an API key.
+
+    Raises only ConfigError.
+    """
+    return _resolve_base_url(read_config_file(hermes_home))
+
+
+def _resolve_base_url(file_values: dict[str, Any]) -> str:
+    return _base_url(_secret(URL_ENV) or _text(file_values.get("base_url")) or DEFAULT_BASE_URL)
 
 
 def _secret(name: str) -> str:
@@ -114,11 +127,19 @@ def _base_url(raw: str) -> str:
         _ = parts.port  # raises ValueError for a malformed port
     except ValueError:
         host = None
-    if host and (parts.scheme == "https" or (parts.scheme == "http" and host in _LOCAL_HOSTS)):
+    # Request paths are appended to the URL, so after a '?' or '#' they would never reach the
+    # server's path. The characters are checked because a bare one parses as an empty part.
+    if (
+        host
+        and (parts.scheme == "https" or (parts.scheme == "http" and host in _LOCAL_HOSTS))
+        and "?" not in url
+        and "#" not in url
+    ):
         return url
     raise ConfigError(
         f"The Kemory URL must start with https:// (http:// is allowed only for 127.0.0.1 and "
-        f"localhost). Check {URL_ENV} and base_url in {CONFIG_FILENAME}."
+        f"localhost) and have no query or fragment. Check {URL_ENV} and base_url in "
+        f"{CONFIG_FILENAME}."
     )
 
 

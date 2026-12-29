@@ -3,12 +3,15 @@
 import hashlib
 import json
 import logging
+import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from hermes_kemory.capture import prompt_from_content
+from hermes_kemory.redact import redact
 
 from .conftest import Running, StartProvider
 from .fake_kemory import KEY_ORG_ID, RecordedRequest
@@ -26,7 +29,7 @@ def sha(text: str) -> str:
 
 def body_lines(post: RecordedRequest) -> list[str]:
     """The '- prompt' lines of a posted digest."""
-    content = post.body["content"]
+    content: str = post.body["content"]
     return content.split("\n\n", 2)[2].split("\n")
 
 
@@ -534,6 +537,28 @@ def test_state_file_keeps_at_most_1000_hashes_oldest_dropped(start_provider: Sta
     assert captured_hashes(running) == [*old[3:], sha("one"), sha("two"), sha("three")]
 
 
+def test_pending_prompts_keep_the_newest_1000_while_posts_fail(
+    start_provider: StartProvider,
+) -> None:
+    running = start_provider()
+    running.server.reply("POST", MEMORIES, 500, {"detail": "down"})
+    prompts = [f"prompt {n:04d}" for n in range(1005)]
+    running.turns(*prompts)
+
+    # A prompt still pending is ignored when repeated; a dropped one is taken again as the newest.
+    # So the oldest of the newest 1000 goes first, then the newest of the dropped ones.
+    running.turns(prompts[5], prompts[4])
+    running.server.wait_quiet(timeout=30)
+    failed = len(running.posts())
+
+    running.server.reply("POST", MEMORIES, 201, {"memory_id": "m"})
+    running.provider.on_session_end([])
+    assert running.server.wait_for_posts(failed + 1)
+    running.server.wait_quiet()
+
+    assert body_lines(running.posts()[-1]) == [f"- {p}" for p in [*prompts[-11:], prompts[4]]]
+
+
 @pytest.mark.parametrize("trigger", ["incremental", "flush"])
 def test_capture_requests_carry_org_header(start_provider: StartProvider, trigger: str) -> None:
     running = start_provider()
@@ -549,3 +574,148 @@ def test_capture_requests_carry_org_header(start_provider: StartProvider, trigge
     assert post.headers["X-Organization-ID"] == KEY_ORG_ID
     assert post.headers["X-API-Key"]
     assert running.server.paths()[0] == "/api/v1/me/orgs"
+
+
+def capture_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "hermes_kemory.capture" and r.levelno >= logging.WARNING
+    ]
+
+
+def capture_two_batches_then_repeat(running: Running) -> None:
+    """Capture two digests, report the same prompts again, and let the writer finish."""
+    running.turns("one", "two", "three")
+    assert running.server.wait_for_posts(1)
+    running.turns("four", "five", "six")
+    assert running.server.wait_for_posts(2)
+    running.turns("one", "two", "three", "four", "five", "six")
+    running.provider.shutdown()
+
+    assert [body_lines(post) for post in running.posts()] == [
+        ["- one", "- two", "- three"],
+        ["- four", "- five", "- six"],
+    ]
+
+
+def test_unwritable_state_dir_warns_on_each_save_and_capture_continues(
+    start_provider: StartProvider,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    running = start_provider()
+    state_dir = running.state_file().parent
+    state_dir.mkdir(parents=True)
+    state_dir.chmod(0o500)
+    real_chmod = Path.chmod
+
+    # Capture restores the mode of a directory it owns, so stand in for one it does not own.
+    def chmod(path: Path, mode: int) -> None:
+        if path == state_dir:
+            raise PermissionError("not the owner")
+        real_chmod(path, mode)
+
+    monkeypatch.setattr(Path, "chmod", chmod)
+
+    capture_two_batches_then_repeat(running)
+
+    assert (
+        capture_warnings(caplog) == ["Kemory capture state could not be saved: not the owner"] * 2
+    )
+    assert list(state_dir.iterdir()) == []
+
+
+def test_state_path_is_a_directory_warns_and_leaves_no_tmp_file(
+    start_provider: StartProvider, caplog: pytest.LogCaptureFixture
+) -> None:
+    running = start_provider()
+    running.state_file().mkdir(parents=True)
+
+    capture_two_batches_then_repeat(running)
+
+    # One warning for the failed read, then one for each failed save.
+    unreadable, *unsaved = capture_warnings(caplog)
+    assert "is unreadable" in unreadable
+    assert len(unsaved) == 2
+    assert all("could not be saved" in message for message in unsaved)
+    assert list(running.state_file().parent.iterdir()) == [running.state_file()]
+
+
+def test_captured_that_is_not_a_list_warns_once_and_is_replaced(
+    start_provider: StartProvider, caplog: pytest.LogCaptureFixture
+) -> None:
+    running = start_provider()
+    running.state_file().parent.mkdir(parents=True)
+    running.state_file().write_text(json.dumps({"captured": "abc"}))
+
+    capture_two_batches_then_repeat(running)
+
+    (warning,) = capture_warnings(caplog)
+    assert "captured is not a list of strings" in warning
+    assert captured_hashes(running) == [
+        sha(p) for p in ("one", "two", "three", "four", "five", "six")
+    ]
+    assert list(running.state_file().parent.iterdir()) == [running.state_file()]
+
+
+def test_repeated_pending_prompt_is_posted_once(start_provider: StartProvider) -> None:
+    running = start_provider()
+
+    running.turns("one", "one", "two", "three")
+    assert running.server.wait_for_posts(1)
+    running.server.wait_quiet()
+
+    (post,) = running.posts()
+    assert body_lines(post) == ["- one", "- two", "- three"]
+
+
+def test_turns_after_shutdown_are_ignored(start_provider: StartProvider) -> None:
+    running = start_provider()
+    running.provider.shutdown()
+
+    running.turns("one", "two", "three")
+    running.server.wait_quiet()
+
+    assert running.posts() == []
+
+
+def test_switch_after_shutdown_queues_no_adopt_job(start_provider: StartProvider) -> None:
+    running = start_provider()
+    running.state_file().parent.mkdir(parents=True)
+    running.state_file().write_text(json.dumps({"captured": [sha("one")]}))
+    running.provider.shutdown()
+    before = set(threading.enumerate())
+
+    running.provider.on_session_switch("s2", parent_session_id="s1", reset=False)
+
+    # The mark is still carried over at once, but no writer is started for the second adopt.
+    assert captured_hashes(running, "s2") == [sha("one")]
+    assert [t.name for t in set(threading.enumerate()) - before if t.name == "kemory-capture"] == []
+
+
+def test_writer_logs_a_failed_job_and_sends_the_next_post(
+    start_provider: StartProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    running = start_provider()
+    failed = threading.Event()
+
+    def fail_once(text: str) -> str:
+        monkeypatch.setattr("hermes_kemory.capture.redact", redact)
+        failed.set()
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("hermes_kemory.capture.redact", fail_once)
+
+    with caplog.at_level(logging.WARNING, logger="hermes_kemory.capture"):
+        running.turns("one", "two", "three")
+        assert failed.wait(5)
+        running.turn("four")
+        assert running.server.wait_for_posts(1)
+        running.server.wait_quiet()
+
+    (post,) = running.posts()
+    assert body_lines(post) == ["- one", "- two", "- three", "- four"]
+    assert "Kemory capture failed and was skipped" in [r.getMessage() for r in caplog.records]
