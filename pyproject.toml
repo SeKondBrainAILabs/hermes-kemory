@@ -22,6 +22,7 @@ dev = [
     "ruff",
     "mypy",
     "hermes-agent",
+    "pytest-socket>=0.8.1",
 ]
 
 # Hermes refuses to build as a wheel, so it comes from the checkout that
@@ -32,6 +33,9 @@ hermes-agent = { path = ".hermes", editable = true }
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+# Tests may connect only to this machine, so one that forgets to set KEMORY_URL cannot reach the
+# production API.
+addopts = ["--allow-hosts=127.0.0.1,localhost,::1"]
 
 [tool.ruff]
 target-version = "py311"
