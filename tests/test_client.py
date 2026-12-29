@@ -481,11 +481,10 @@ def test_api_key_never_logged_or_in_errors(
     messages: list[str] = []
 
     def collect(client: KemoryClient, **kwargs: Any) -> None:
-        try:
+        with pytest.raises(KemoryError) as exc_info:
             client.request(kwargs.pop("method", "POST"), kwargs.pop("path", SEARCH), **kwargs)
-        except KemoryError as exc:
-            messages.append(str(exc))
-            assert API_KEY not in repr(exc)
+        messages.append(str(exc_info.value))
+        assert API_KEY not in repr(exc_info.value)
 
     # A server that echoes the key back in its error text must not get it into messages or logs.
     for status, body in [

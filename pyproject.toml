@@ -44,7 +44,7 @@ line-length = 100
 extend-exclude = [".hermes", ".venv"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "PT"]
 
 [tool.mypy]
 strict = true
