@@ -21,6 +21,7 @@ from agent.memory_provider import (
     spawn_context_thread,
 )
 from agent.secret_scope import get_secret
+from hermes_constants import get_hermes_home
 
 from .capture import (
     WHEN_BEFORE_COMPACTION,
@@ -34,9 +35,9 @@ from .config import (
     CONFIG_FILENAME,
     CONFIG_KEYS,
     DEFAULT_BASE_URL,
-    URL_ENV,
     ConfigError,
     KemoryConfig,
+    load_base_url,
     load_config,
     read_config_file,
 )
@@ -168,6 +169,9 @@ class KemoryMemoryProvider(MemoryProvider):
 
     @_never_raises(_no_fields)
     def get_config_schema(self) -> list[dict[str, Any]]:
+        # The setup wizard offers these defaults and saves what is accepted, so offer the saved
+        # values: otherwise a re-run overwrites them. Read on every call, as they can change.
+        saved = read_config_file(str(get_hermes_home()))
         return [
             {
                 "key": "api_key",
@@ -179,7 +183,7 @@ class KemoryMemoryProvider(MemoryProvider):
             {
                 "key": "base_url",
                 "description": "Kemory API URL",
-                "default": DEFAULT_BASE_URL,
+                "default": _text(saved.get("base_url")) or DEFAULT_BASE_URL,
             },
             {
                 "key": "gateways",
@@ -188,7 +192,8 @@ class KemoryMemoryProvider(MemoryProvider):
                     "where one conversation can mix people"
                 ),
                 "choices": ["false", "true"],
-                "default": "false",
+                # A string, because the wizard looks it up in choices.
+                "default": "true" if saved.get("gateways") is True else "false",
             },
         ]
 
@@ -208,22 +213,23 @@ class KemoryMemoryProvider(MemoryProvider):
 
     @_never_raises(_no_status)
     def get_status_config(self, provider_config: dict[str, Any]) -> dict[str, Any]:
-        """What `hermes memory status` shows. Sends nothing and reads no file."""
-        client, config = self._client, self._config
-        base_url = config.base_url if config else ""
-        if not base_url:
-            try:
-                base_url = (get_secret(URL_ENV) or "").strip()
-            except Exception:  # an unbound secret scope just means the URL is not known here
-                base_url = ""
-        if not base_url and isinstance(provider_config, dict):
-            configured = provider_config.get("base_url")
-            base_url = configured.strip() if isinstance(configured, str) else ""
-        return {
-            "base_url": base_url or DEFAULT_BASE_URL,
-            "org_id": (client.org_id if client else None) or "not looked up yet",
-            "last_error": (client.last_error if client else None) or "none",
-        }
+        """What `hermes memory status` shows. Sends nothing.
+
+        Hermes asks a provider it never initialised, so without a session only the URL is known;
+        finding it reads kemory.json.
+        """
+        with self._lock:
+            client, config = self._client, self._config
+        if client is not None and config is not None:
+            return {
+                "base_url": config.base_url,
+                "org_id": client.org_id or "not looked up yet",
+                "last_error": client.last_error or "none",
+            }
+        try:
+            return {"base_url": load_base_url(str(get_hermes_home()))}
+        except ConfigError as exc:
+            return {"base_url": f"not usable: {exc}"}
 
     # -- Lifecycle ----------------------------------------------------------
 

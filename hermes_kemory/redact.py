@@ -4,6 +4,15 @@ import re
 
 REDACTED = "[REDACTED]"
 
+# The words that mark the value assigned to them as a secret.
+_KEY_WORD = (
+    r"(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token"
+    r"|token|secret|password|passwd|pwd)"
+)
+# The closing quote of a quoted key word, and the value after the assignment sign.
+_KEY_QUOTE = r"(?:\\*[\"'])?"
+_VALUE = r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
+
 # ASCII-only \w and \s keep the pattern close to the one used by Kemory's other agent hooks. This
 # version also accepts a quoted, optionally backslash-escaped key word ("api_key": "...",
 # {\"api_key\": \"...\"}); the other Kemory agent hooks should take the same change.
@@ -12,14 +21,23 @@ REDACTED = "[REDACTED]"
 # password is worse.
 _CREDENTIAL = re.compile(
     r"(bearer\s+[\w\-\.]{8,}"
-    r"|(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)"
-    r"(?:\\*[\"'])?\s*[:=]>?\s*(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
-    r"|sk-[A-Za-z0-9]{16,}"
+    r"|" + _KEY_WORD + _KEY_QUOTE + r"\s*[:=]>?\s*" + _VALUE + r"|sk-[A-Za-z0-9]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|-----BEGIN[^-]+PRIVATE KEY-----)",
+    re.IGNORECASE | re.ASCII,
+)
+
+# In nested JSON a line break is written as backslashes and a letter, which the \s* above does not
+# cross. This is a second pattern, not a wider _CREDENTIAL: crossing breaks there would make
+# `token =\n password = <value>` take "password" as the value of "token" and leave the real one.
+# A line break has 1, 2, 4, 8 and 16 backslashes at JSON levels 1 to 5, hence the cap of 32; the cap
+# on the whole run keeps long inputs fast.
+_BREAK = r"(?:\s|\\{1,32}[nrt]){0,256}"
+_NESTED_ASSIGNMENT = re.compile(
+    _KEY_WORD + _KEY_QUOTE + _BREAK + r"[:=]>?" + _BREAK + _VALUE,
     re.IGNORECASE | re.ASCII,
 )
 
@@ -30,15 +48,52 @@ _CREDENTIAL = re.compile(
 # match and eats only "-----BEGIN". The pattern is the one Kemory's Claude Code plugin uses.
 # The lazy scan is capped at 16 KB per BEGIN (a 4096-bit RSA key is about 3.3 KB) so a prompt full
 # of unterminated headers cannot make redaction quadratic. With no END line (a truncated paste) it
-# takes the base64 runs and PEM/PGP header lines that follow, separated by whitespace or a literal
-# backslash-n from a JSON-escaped key, and stops at anything else. The header names are listed on
-# purpose: a general `Name:` would eat ordinary lines.
+# takes the base64 runs and PEM/PGP header lines that follow, separated by whitespace or the escaped
+# line breaks of a JSON-escaped key (up to 32 backslashes, as above), and stops at anything else.
+# The header names are listed on purpose: a general `Name:` would eat ordinary lines.
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
     r"(?:[\s\S]{0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|(?:(?:\s|\\[rn])+(?:[A-Za-z0-9+/=]{16,}"
+    r"|(?:(?:\s|\\{1,32}[rn])+(?:[A-Za-z0-9+/=]{16,}"
     r"|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):[^\n]*))*)",
     re.IGNORECASE,
+)
+
+
+# The end of an escape: \n, \r, \t or \uXXXX from JSON, or a percent-escape (%3D, %3d). Its last
+# character can be a letter, so \b or (?<![a-z]) alone refuses a name that follows it.
+_AFTER_ESCAPE = r"(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2})"
+
+# An Authorization header up to its scheme word.
+# (?<![a-z]) instead of \b lets HTTP_AUTHORIZATION and PROXY_AUTHORIZATION (WSGI/CGI env, Django
+# request.META, PHP $_SERVER) match, and the name also matches right after an escape. A quote may
+# have up to 32 backslashes before it (JSON nested in JSON: each level adds more). The separator
+# accepts ':', '=', '=>' (Ruby/PHP), an optional ']' after a quoted subscript
+# (headers['Authorization'] =), ',' after a quoted name (Java setRequestProperty) and whitespace
+# before a quote (nginx proxy_set_header, Apache RequestHeader). ':=' (Go) is accepted too.
+# Whitespace is [ \t] so a match never crosses a line.
+_AUTH_HEADER = (
+    r"(?i)(?:(?<![a-z])|" + _AFTER_ESCAPE + r")authorization"
+    r'(?:\\{0,32}["\']?\]?[ \t]{0,16}(?::=|[:=]>?)|\\{0,32}["\'][ \t]{0,16},'
+    r'|[ \t]{1,16}(?=\\{0,32}["\']))'
+    r'[ \t]{0,16}\\{0,32}["\']?'
+)
+
+# The credential in an Authorization: Token header (Django REST Framework, GitHub's classic
+# tokens). It is its own pattern, not a branch of _CREDENTIAL: a branch there would win the
+# leftmost match and swallow a following keyword match. Only group 1, the value, is redacted, so
+# the header name and scheme stay readable. The value may not start with $, < or {, and it needs a
+# digit, '=', a ':' with more after it, or a lowercase letter followed later by an uppercase one
+# (case-sensitive), because 'token' starts ordinary sentences: 'token expired:' and
+# 'token missing/invalid' stay. Both lookahead branches use classes that cannot backtrack into
+# each other, so the scan is linear. The final {5,} is uncapped: a 512 cap leaves the tail of a
+# longer token in clear. It is one greedy run at the end of the pattern, so the scan stays linear;
+# every other quantifier is bounded.
+AUTH_TOKEN = re.compile(
+    _AUTH_HEADER + r"token[ \t]{1,16}"
+    r'(?=[^\s"\'\\,;]{0,511}(?:[0-9=]|:[^\s"\'\\,;])'
+    r'|(?-i:[^\s"\'\\,;a-z]{0,511}[a-z][^\s"\'\\,;A-Z]{0,510}[A-Z]))'
+    r'([^\s"\'\\,;$<{][^\s"\'\\,;]{5,})'
 )
 
 # Keys with '-' or '_' inside (sk-proj-, sk-ant-, sk-svcacct-) and GitHub fine-grained tokens. They
@@ -50,7 +105,6 @@ _PRIVATE_KEY = re.compile(
 # Two limits: an `sk-` key with a dash that is glued to a letter, digit or underscore stays (except
 # after those escapes), and an ordinary dashed name with 16 or more characters after `sk-`, such as
 # sk-learn-compatible-estimator, is redacted.
-_AFTER_ESCAPE = r"(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2})"
 _SK_DASHED = re.compile(
     r"(?:\b|" + _AFTER_ESCAPE + r")sk-[A-Za-z0-9_-]{16,}", re.IGNORECASE | re.ASCII
 )
@@ -60,18 +114,19 @@ _GITHUB_PAT = re.compile(r"github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}")
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
     text = _PRIVATE_KEY.sub(REDACTED, text)
-    # These patterns all read the same text and overlapping matches share one [REDACTED], so one
-    # pattern cannot cut another's match short or hide it.
+    # All patterns search the same text and overlapping matches become one placeholder. Separate
+    # .sub() passes would let one pattern's edit hide a match from the next.
     spans = sorted(
-        match.span()
-        for pattern in (_CREDENTIAL, _SK_DASHED, _GITHUB_PAT)
-        for match in pattern.finditer(text)
+        [m.span() for m in _CREDENTIAL.finditer(text)]
+        + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
+        + [m.span() for m in _SK_DASHED.finditer(text)]
+        + [m.span() for m in _GITHUB_PAT.finditer(text)]
+        + [m.span(1) for m in AUTH_TOKEN.finditer(text)]
     )
-    pieces: list[str] = []
-    covered_to = 0
+    parts: list[str] = []
+    pos = 0  # end of the last merged span
     for start, end in spans:
-        if start >= covered_to:  # not an overlap; touching matches stay separate
-            pieces += (text[covered_to:start], REDACTED)
-        covered_to = max(covered_to, end)
-    pieces.append(text[covered_to:])
-    return "".join(pieces)
+        if start >= pos:
+            parts += [text[pos:start], REDACTED]
+        pos = max(pos, end)
+    return "".join(parts) + text[pos:]
