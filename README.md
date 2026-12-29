@@ -220,6 +220,9 @@ uv run hermes plugins validate hermes_kemory
 
 After the setup steps, `make check` runs those checks.
 
+The tests may connect only to this machine (`127.0.0.1`, `localhost` and `::1`). `pytest-socket`
+makes `socket.connect` to any other host fail, so run `uv sync` again if pytest rejects `--allow-hosts`.
+
 `scripts/fetch-hermes.sh` checks out Hermes v0.22.3 by default. To test against the oldest
 supported release, v0.22.0, pass its commit:
 
