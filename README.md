@@ -210,7 +210,7 @@ installed as a git dependency.
 
 ```sh
 scripts/fetch-hermes.sh
-uv sync --python 3.14
+uv sync
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
