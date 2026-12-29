@@ -1,3 +1,6 @@
+import json
+import time
+
 import pytest
 
 from hermes_kemory.redact import redact
@@ -123,3 +126,66 @@ def test_values_after_fat_arrow_keys_are_redacted(text: str, value: str) -> None
     out = redact(text)
     assert value not in out
     assert "[REDACTED]" in out
+
+
+def nested_json(text: str) -> list[str]:
+    """Return text wrapped as {"m": ...}, then in 1 to 4 further levels of it."""
+    levels = []
+    for _ in range(5):
+        text = json.dumps({"m": text})
+        levels.append(text)
+    return levels
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password:\n  hunter22secret",
+        "password\n: hunter22secret",
+        "password:\r\n\thunter22secret",
+        "password =>\n  hunter22secret",
+        'password:\n "hunter22secret"',
+    ],
+    ids=["after-colon", "before-colon", "crlf-tab", "fat-arrow", "quoted-value"],
+)
+def test_value_after_an_escaped_line_break_is_redacted_at_every_depth(text: str) -> None:
+    for nested in nested_json(text):
+        out = redact(nested)
+        assert "hunter22secret" not in out, nested
+        assert "[REDACTED]" in out, nested
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["token =\n password = hunter22secret", "secret:\n  password: hunter22secret"],
+    ids=["equals", "colon"],
+)
+def test_escaped_break_after_a_key_word_does_not_hide_the_next_assignment(text: str) -> None:
+    for nested in nested_json(text):
+        assert "hunter22secret" not in redact(nested), nested
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["reset my password\n then log in", "the token\n\n expired"],
+    ids=["password", "token"],
+)
+def test_escaped_break_after_a_key_word_without_an_assignment_is_kept(text: str) -> None:
+    for nested in nested_json(text):
+        assert redact(nested) == nested
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ("password" + "\\n" * 255) * 200,
+        "password" + "\\" * 100000,
+        "password:" + "\\n" * 50000,
+        ("password:" + "\\n " * 128 + '"') * 250,
+    ],
+    ids=["breaks-after-key-words", "backslashes", "breaks-after-colon", "full-break-runs"],
+)
+def test_long_escaped_break_runs_stay_fast(text: str) -> None:
+    start = time.monotonic()
+    redact(text)
+    assert time.monotonic() - start < 5
