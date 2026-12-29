@@ -305,6 +305,16 @@ def test_client_error_message_carries_the_servers_reason(fake_kemory: FakeKemory
     assert "Namespace conflict" in str(exc_info.value)
 
 
+def test_client_error_message_cuts_the_servers_reason_to_200_characters(
+    fake_kemory: FakeKemory,
+) -> None:
+    fake_kemory.reply("POST", "/api/v1/memories", 409, {"detail": "a" * 200 + "b" * 50})
+    client = make_client(fake_kemory.url)
+    with pytest.raises(KemoryError) as exc_info:
+        client.request("POST", "/api/v1/memories", body={"content": "x"}, deadline=5)
+    assert str(exc_info.value) == f"Kemory refused the request (HTTP 409): {'a' * 200}"
+
+
 def test_search_query_over_1000_chars_is_a_client_error(fake_kemory: FakeKemory) -> None:
     client = make_client(fake_kemory.url)
     with pytest.raises(KemoryError) as exc_info:
