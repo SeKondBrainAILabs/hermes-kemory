@@ -114,11 +114,19 @@ def _base_url(raw: str) -> str:
         _ = parts.port  # raises ValueError for a malformed port
     except ValueError:
         host = None
-    if host and (parts.scheme == "https" or (parts.scheme == "http" and host in _LOCAL_HOSTS)):
+    # Request paths are appended to the URL, so after a '?' or '#' they would never reach the
+    # server's path. The characters are checked because a bare one parses as an empty part.
+    if (
+        host
+        and (parts.scheme == "https" or (parts.scheme == "http" and host in _LOCAL_HOSTS))
+        and "?" not in url
+        and "#" not in url
+    ):
         return url
     raise ConfigError(
         f"The Kemory URL must start with https:// (http:// is allowed only for 127.0.0.1 and "
-        f"localhost). Check {URL_ENV} and base_url in {CONFIG_FILENAME}."
+        f"localhost) and have no query or fragment. Check {URL_ENV} and base_url in "
+        f"{CONFIG_FILENAME}."
     )
 
 

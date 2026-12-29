@@ -77,7 +77,7 @@ Every other setting lives in `$HERMES_HOME/kemory.json`. All keys are optional.
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `base_url` | `https://api.kemory.s9n.ai` | https URL (http only for 127.0.0.1 and localhost) | The Kemory API URL, unless `KEMORY_URL` is set. |
+| `base_url` | `https://api.kemory.s9n.ai` | https URL (http only for 127.0.0.1 and localhost) with no query or fragment | The Kemory API URL, unless `KEMORY_URL` is set. |
 | `org_id` | `none` | An organisation id | Pins the plugin to one organisation, unless `KEMORY_ORG_ID` is set. |
 | `auto_recall` | `true` | `true` or `false` | Recall a profile summary and matching memories. `false` stops the search and profile requests; the tools still work. |
 | `auto_capture` | `true` | `true` or `false` | Capture what you type. `false` turns capture off. |
