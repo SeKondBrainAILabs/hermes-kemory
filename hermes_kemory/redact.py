@@ -4,6 +4,12 @@ import re
 
 REDACTED = "[REDACTED]"
 
+# The words that mark the value assigned to them as a secret.
+_KEY_WORD = (
+    r"(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token"
+    r"|token|secret|password|passwd|pwd)"
+)
+
 # ASCII-only \w and \s keep the pattern close to the one used by Kemory's other agent hooks. This
 # version also accepts a quoted, optionally backslash-escaped key word ("api_key": "...",
 # {\"api_key\": \"...\"}); the other Kemory agent hooks should take the same change.
@@ -12,14 +18,29 @@ REDACTED = "[REDACTED]"
 # password is worse.
 _CREDENTIAL = re.compile(
     r"(bearer\s+[\w\-\.]{8,}"
-    r"|(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd)"
-    r"(?:\\*[\"'])?\s*[:=]>?\s*(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
+    r"|" + _KEY_WORD + r"(?:\\*[\"'])?\s*[:=]>?\s*(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
     r"|sk-[A-Za-z0-9]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|-----BEGIN[^-]+PRIVATE KEY-----)",
+    re.IGNORECASE | re.ASCII,
+)
+
+# In nested JSON a line break is written as backslashes and a letter, which the \s* above does not
+# cross. This is a second pattern, not a wider _CREDENTIAL: crossing breaks there would make
+# `token =\n password = <value>` take "password" as the value of "token" and leave the real one.
+# A line break has 1, 2, 4, 8 and 16 backslashes at JSON levels 1 to 5, hence the cap of 32; the cap
+# on the whole run keeps long inputs fast.
+_BREAK = r"(?:\s|\\{1,32}[nrt]){0,256}"
+_NESTED_ASSIGNMENT = re.compile(
+    _KEY_WORD
+    + r"(?:\\*[\"'])?"
+    + _BREAK
+    + r"[:=]>?"
+    + _BREAK
+    + r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}",
     re.IGNORECASE | re.ASCII,
 )
 
@@ -30,13 +51,13 @@ _CREDENTIAL = re.compile(
 # match and eats only "-----BEGIN". The pattern is the one Kemory's Claude Code plugin uses.
 # The lazy scan is capped at 16 KB per BEGIN (a 4096-bit RSA key is about 3.3 KB) so a prompt full
 # of unterminated headers cannot make redaction quadratic. With no END line (a truncated paste) it
-# takes the base64 runs and PEM/PGP header lines that follow, separated by whitespace or a literal
-# backslash-n from a JSON-escaped key, and stops at anything else. The header names are listed on
-# purpose: a general `Name:` would eat ordinary lines.
+# takes the base64 runs and PEM/PGP header lines that follow, separated by whitespace or the escaped
+# line breaks of a JSON-escaped key (up to 32 backslashes, as above), and stops at anything else.
+# The header names are listed on purpose: a general `Name:` would eat ordinary lines.
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
     r"(?:[\s\S]{0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|(?:(?:\s|\\[rn])+(?:[A-Za-z0-9+/=]{16,}"
+    r"|(?:(?:\s|\\{1,32}[rn])+(?:[A-Za-z0-9+/=]{16,}"
     r"|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):[^\n]*))*)",
     re.IGNORECASE,
 )
@@ -44,4 +65,18 @@ _PRIVATE_KEY = re.compile(
 
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
-    return _CREDENTIAL.sub(REDACTED, _PRIVATE_KEY.sub(REDACTED, text))
+    text = _PRIVATE_KEY.sub(REDACTED, text)
+    # Both patterns search the same text: replacing one's matches first would hide some of the
+    # other's. Overlapping matches become one placeholder.
+    spans = sorted(
+        match.span()
+        for pattern in (_CREDENTIAL, _NESTED_ASSIGNMENT)
+        for match in pattern.finditer(text)
+    )
+    parts: list[str] = []
+    end = 0
+    for start, stop in spans:
+        if start >= end:
+            parts += [text[end:start], REDACTED]
+        end = max(end, stop)
+    return "".join(parts) + text[end:]
