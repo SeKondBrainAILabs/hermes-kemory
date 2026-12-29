@@ -282,6 +282,62 @@ def test_auto_recall_off_sends_no_search_but_keeps_the_tools(
     assert bodies_of(fake_kemory, "GET", CONTEXT) == []
 
 
+SUMMARY = {"namespaces": [{"namespace": "user:profile", "summary": "Drinks coffee."}]}
+
+
+def _boom(*args: Any, **kwargs: Any) -> Any:
+    raise RuntimeError("boom")
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_prefetch_returns_empty_and_warns_once_when_recall_raises(
+    start_provider: StartProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    running = start_provider()
+    assert running.provider.wait_for_context(3)
+    monkeypatch.setattr(running.provider, "_recall", _boom)
+    caplog.set_level(logging.WARNING)
+
+    # Called directly: MemoryManager would swallow an exception itself.
+    assert running.provider.prefetch("what do I like?") == ""
+    assert running.provider.recall_status() is None
+    assert _warnings(caplog) == ["Kemory prefetch failed and was skipped"]
+
+
+@pytest.mark.parametrize(
+    ("target", "warning"),
+    [
+        ("spawn_context_thread", "Kemory profile fetch could not start"),
+        ("parse_summaries", "Kemory profile fetch failed and was skipped"),
+    ],
+)
+def test_context_fetch_that_raises_ends_the_wait_with_no_summaries(
+    start_provider: StartProvider,
+    fake_kemory: FakeKemory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    target: str,
+    warning: str,
+) -> None:
+    fake_kemory.reply("GET", CONTEXT, 200, SUMMARY)
+    fake_kemory.reply("POST", SEARCH, 200, HIT)
+    monkeypatch.setattr(f"hermes_kemory.provider.{target}", _boom)
+    caplog.set_level(logging.WARNING)
+
+    running = start_provider()
+
+    assert running.provider.wait_for_context(3)
+    block = running.prefetch("what do I like?")
+    assert "Likes tea." in block
+    assert "Drinks coffee." not in block
+    assert _warnings(caplog) == [warning]
+
+
 GARBAGE = b"\x00not json{"
 
 
