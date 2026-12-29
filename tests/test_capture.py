@@ -534,6 +534,28 @@ def test_state_file_keeps_at_most_1000_hashes_oldest_dropped(start_provider: Sta
     assert captured_hashes(running) == [*old[3:], sha("one"), sha("two"), sha("three")]
 
 
+def test_pending_prompts_keep_the_newest_1000_while_posts_fail(
+    start_provider: StartProvider,
+) -> None:
+    running = start_provider()
+    running.server.reply("POST", MEMORIES, 500, {"detail": "down"})
+    prompts = [f"prompt {n:04d}" for n in range(1005)]
+    running.turns(*prompts)
+
+    # A prompt still pending is ignored when repeated; a dropped one is taken again as the newest.
+    # So the oldest of the newest 1000 goes first, then the newest of the dropped ones.
+    running.turns(prompts[5], prompts[4])
+    running.server.wait_quiet(timeout=30)
+    failed = len(running.posts())
+
+    running.server.reply("POST", MEMORIES, 201, {"memory_id": "m"})
+    running.provider.on_session_end([])
+    assert running.server.wait_for_posts(failed + 1)
+    running.server.wait_quiet()
+
+    assert body_lines(running.posts()[-1]) == [f"- {p}" for p in [*prompts[-11:], prompts[4]]]
+
+
 @pytest.mark.parametrize("trigger", ["incremental", "flush"])
 def test_capture_requests_carry_org_header(start_provider: StartProvider, trigger: str) -> None:
     running = start_provider()
