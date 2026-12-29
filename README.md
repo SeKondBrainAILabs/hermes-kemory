@@ -112,15 +112,23 @@ error naming both ids. To work in another organisation, use a key from that orga
 
 The plugin never raises into Hermes. What you see depends on the failure:
 
-- **A bad or not-yet-approved key (HTTP 401)** turns the plugin off for the rest of that session.
-  It logs one warning that names `KEMORY_API_KEY`, in Hermes's logs under `$HERMES_HOME/logs/`,
-  and every `kemory_*` tool returns that message as its error.
+- **A bad or not-yet-approved key (HTTP 401)** turns the plugin off. It logs one warning that
+  names `KEMORY_API_KEY`, in Hermes's logs under `$HERMES_HOME/logs/`, and every `kemory_*` tool
+  returns that message as its error. Switching sessions (`/new`, `/resume`) does not turn it back
+  on: it stays off until Hermes initializes the provider again, so restart Hermes after fixing
+  the problem.
 - **A key from another region** turns the plugin off the same way. Its message names the hosts to
   put in `KEMORY_URL`.
 - **A missing key** leaves the plugin off. It logs one warning, and the tools return an error
   naming `KEMORY_API_KEY`.
-- **Timeouts, HTTP 429 and HTTP 5xx** skip that one call only. The first of each kind is logged as
-  a warning; later ones are logged quietly. The next call is tried as usual.
+- **A failed organisation lookup** (made before the first call with a key, see Organisations
+  above) pauses all calls for 60 seconds, whether the cause is a timeout, a network error, HTTP
+  429, HTTP 5xx or another failure that does not turn the plugin off. Nothing is sent during the
+  pause, and each call fails with the same error. The first call after it tries the lookup again.
+- **Timeouts, HTTP 429 and HTTP 5xx** after a successful lookup skip that one call only. The next
+  call is tried as usual.
+
+The first failure of each kind is logged as a warning; later ones are logged quietly.
 
 ## Where it runs
 
