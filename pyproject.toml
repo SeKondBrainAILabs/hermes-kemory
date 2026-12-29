@@ -35,7 +35,8 @@ pythonpath = ["."]
 testpaths = ["tests"]
 # Tests may connect only to this machine, so one that forgets to set KEMORY_URL cannot reach the
 # production API.
-addopts = ["--allow-hosts=127.0.0.1,localhost,::1"]
+addopts = ["--allow-hosts=127.0.0.1,localhost,::1", "--strict-markers"]
+filterwarnings = ["error"]
 
 [tool.ruff]
 target-version = "py311"
