@@ -165,10 +165,11 @@ It is stored as one text memory, visible only to you, in the `user:sessions` nam
 API key's organisation. The memory carries `source: hermes`, the platform, and the Hermes session
 id. Set `auto_capture` to `false` to turn capture off.
 
-### Each prompt is sent at most once
+### When a prompt is sent again
 
-A prompt is marked as captured only after Kemory accepts the post. A failed post is retried at the
-next capture point.
+A prompt is marked as captured only after the plugin sees Kemory accept the post. A failed post is
+retried at the next capture point. That includes a post that times out (`write_timeout`): it is sent
+again with the next capture, even if Kemory had already stored it, so a prompt can be stored twice.
 
 The marks are SHA-256 hashes of captured prompts, with no prompt text, kept in
 `$HERMES_HOME/kemory/captured/`, one file per session. The directory is `0700`, the files are
