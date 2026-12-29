@@ -297,3 +297,14 @@ def test_cli_login_file_is_not_used(
     monkeypatch.delenv("KEMORY_API_KEY")
     with pytest.raises(ConfigError):
         load_config(str(hermes_home))
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_recall_timeout_uses_default(hermes_home: Path, literal: str) -> None:
+    write_config(hermes_home, f'{{"recall_timeout": {literal}}}')
+    assert load_config(str(hermes_home)).recall_timeout == 3.0
+
+
+def test_boolean_max_recall_results_uses_default(hermes_home: Path) -> None:
+    write_config(hermes_home, {"max_recall_results": True})
+    assert load_config(str(hermes_home)).max_recall_results == 6
