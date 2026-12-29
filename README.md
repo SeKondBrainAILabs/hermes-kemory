@@ -230,13 +230,14 @@ uv run hermes plugins validate hermes_kemory
 After the setup steps, `make check` runs those checks.
 
 `scripts/fetch-hermes.sh` checks out Hermes v0.22.7 by default. To test against the oldest
-supported release, v0.22.0, pass its commit:
+supported release, v0.22.0, run:
 
 ```sh
-scripts/fetch-hermes.sh e06df9c2eae6901f4c88f464e0ae6e753c0428b8
+make test-oldest
 ```
 
-Syncing the v0.22.0 checkout rewrites `uv.lock`. Do not commit that change.
+It needs network access. It runs mypy and the tests on a temporary copy of the working tree, and
+leaves your `uv.lock` and `.hermes/` alone.
 
 ## Catalog entry
 
