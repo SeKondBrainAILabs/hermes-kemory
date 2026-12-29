@@ -24,6 +24,9 @@ MAX_LIMIT = 20
 
 # Memory text is shown inside a <kemory-context> block, so it must not be able to close it.
 _CONTEXT_TAG_RE = re.compile(r"</?\s*kemory-context\s*>", re.IGNORECASE)
+# A '<' that could still start a closing tag, to be shown escaped. '<' and '[' count because Hermes
+# later deletes its tags and notes, which start with them, and that must never leave '</' behind.
+_TAG_START_RE = re.compile(r"<(?=\s*[/<\[])")
 
 SUMMARIES_HEADER = "Profile summaries from Kemory, by namespace:"
 
@@ -71,8 +74,7 @@ def parse_hits(reply: Any, *, max_chars: int | None = None) -> list[Hit]:
 
 
 def hit_line(hit: Hit) -> str:
-    label = f"[{_one_line(hit.namespace)}] " if hit.namespace else ""
-    return f"- {label}{_neutralise(hit.content)}"
+    return _line(hit.namespace, hit.content)
 
 
 def parse_summaries(reply: Any) -> list[tuple[str, str]]:
@@ -102,8 +104,7 @@ def render_summaries(summaries: list[tuple[str, str]], max_chars: int) -> str:
     used = len(SUMMARIES_HEADER)
     shown = 0
     for namespace, summary in summaries:
-        label = f"[{_one_line(namespace)}] " if namespace else ""
-        line = f"- {label}{_neutralise(summary)}"
+        line = _line(namespace, summary)
         if used + 1 + len(line) > max_chars:
             break
         lines.append(line)
@@ -270,5 +271,11 @@ def _one_line(value: str) -> str:
     return " ".join(value.split())
 
 
+def _line(namespace: str, text: str) -> str:
+    """One '- [namespace] text' line of the block, both parts made safe to show in it."""
+    label = f"[{_neutralise(_one_line(namespace))}] " if namespace else ""
+    return f"- {label}{_neutralise(text)}"
+
+
 def _neutralise(text: str) -> str:
-    return _CONTEXT_TAG_RE.sub("", text)
+    return _TAG_START_RE.sub("&lt;", _CONTEXT_TAG_RE.sub("", text))
