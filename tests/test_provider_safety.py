@@ -432,18 +432,12 @@ def test_status_config_needs_no_network_and_shows_what_is_known(
     start_provider: StartProvider, fake_kemory: FakeKemory
 ) -> None:
     fresh = KemoryMemoryProvider()
-    assert fresh.get_status_config({}) == {
-        "base_url": "https://api.kemory.s9n.ai",
-        "org_id": "not looked up yet",
-        "last_error": "none",
-    }
-    configured = fresh.get_status_config({"base_url": "https://configured.example"})
-    assert configured["base_url"] == "https://configured.example"
+    assert fresh.get_status_config({}) == {"base_url": "https://api.kemory.s9n.ai"}
 
     running = start_provider(initialize=False)
     status = running.provider.get_status_config({})
     assert status["base_url"] == fake_kemory.url
-    assert status["org_id"] == "not looked up yet"
+    assert "org_id" not in status
     assert fake_kemory.requests == []
 
     running.manager.initialize_all(session_id="s1", hermes_home=str(running.home), platform="cli")
@@ -451,6 +445,46 @@ def test_status_config_needs_no_network_and_shows_what_is_known(
     status = running.provider.get_status_config({})
     assert status["org_id"] == KEY_ORG_ID
     assert status["last_error"] == "none"
+
+
+def test_status_on_uninitialised_provider_uses_kemory_json_and_no_placeholders(
+    hermes_home: Path,
+) -> None:
+    (hermes_home / "kemory.json").write_text(json.dumps({"base_url": "https://eu.example.test"}))
+
+    status = KemoryMemoryProvider().get_status_config({})
+
+    assert status.get("base_url") == "https://eu.example.test"
+    # Nothing has connected, so these must not claim "none" / a pending lookup as fact.
+    assert status.get("last_error") != "none"
+    assert status.get("org_id") != "not looked up yet"
+
+
+def test_status_ignores_config_yaml_url_that_sessions_ignore() -> None:
+    status = KemoryMemoryProvider().get_status_config({"base_url": "https://configured.example"})
+
+    assert status == {"base_url": "https://api.kemory.s9n.ai"}
+
+
+def test_status_says_when_the_url_is_not_usable(hermes_home: Path) -> None:
+    (hermes_home / "kemory.json").write_text(json.dumps({"base_url": "http://example.com"}))
+
+    status = KemoryMemoryProvider().get_status_config({})
+
+    assert status["base_url"].startswith("not usable: ")
+    assert "KEMORY_URL" in status["base_url"]
+    assert "kemory.json" in status["base_url"]
+
+
+def test_status_prefers_kemory_url_over_kemory_json(
+    hermes_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (hermes_home / "kemory.json").write_text(json.dumps({"base_url": "https://eu.example.test"}))
+    monkeypatch.setenv("KEMORY_URL", "https://env.example.test")
+
+    status = KemoryMemoryProvider().get_status_config({})
+
+    assert status["base_url"] == "https://env.example.test"
 
 
 def test_constants_are_the_documented_ones() -> None:
