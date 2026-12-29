@@ -106,6 +106,33 @@ def test_store_tool_redacts_and_returns_id(
     assert sent(fake_kemory, "POST", MEMORIES)[1].body["namespace"] == "user:profile"
 
 
+def test_store_tool_redacts_user_flag_password(
+    start_provider: StartProvider, fake_kemory: FakeKemory
+) -> None:
+    running = start_provider()
+
+    # Called on the provider itself: through the manager, Hermes would redact the text first.
+    running.provider.handle_tool_call(
+        "kemory_store", {"content": "curl -u admin:S3cretPassw0rd https://x.test"}
+    )
+
+    (request,) = sent(fake_kemory, "POST", MEMORIES)
+    assert request.body["content"] == "curl -u admin:[REDACTED] https://x.test"
+
+
+def test_search_tool_redacts_query(start_provider: StartProvider, fake_kemory: FakeKemory) -> None:
+    running = start_provider()
+
+    # Called on the provider itself: through the manager, Hermes would redact the text first.
+    running.provider.handle_tool_call(
+        "kemory_search",
+        {"query": "why does curl -u admin:S3cretPassw0rd https://x.test return 401"},
+    )
+
+    (request,) = sent(fake_kemory, "POST", SEARCH)
+    assert request.body["query"] == "why does curl -u admin:[REDACTED] https://x.test return 401"
+
+
 def test_forget_tool_quotes_id(start_provider: StartProvider, fake_kemory: FakeKemory) -> None:
     running = start_provider()
 

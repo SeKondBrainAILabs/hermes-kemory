@@ -19,6 +19,10 @@ CONTEXT_PATH = "/api/v1/user/context?depth=l3"
 
 # Kemory rejects a search query longer than this with a 422.
 MAX_QUERY_CHARS = 1000
+# How much of a query is redacted. redact() takes seconds on a megabyte of private-key headers and
+# prefetch runs before each turn. Above one maximum key block (16 KB), so a key that starts in the
+# part that is sent is still taken whole.
+MAX_REDACT_CHARS = 20_000
 MAX_HIT_CHARS = 1000
 MAX_LIMIT = 20
 
@@ -35,9 +39,12 @@ class Hit:
     content: str
 
 
-def cut_query(query: str) -> str:
-    """The first MAX_QUERY_CHARS characters (not bytes) of a search query."""
-    return query[:MAX_QUERY_CHARS]
+def search_query(query: str) -> str:
+    """A search query as sent: redacted, then cut to MAX_QUERY_CHARS characters (not bytes).
+
+    Redaction comes first, so the cut cannot leave the start of a secret that no longer matches.
+    """
+    return redact(query[:MAX_REDACT_CHARS])[:MAX_QUERY_CHARS]
 
 
 def parse_hits(reply: Any, *, max_chars: int | None = None) -> list[Hit]:
@@ -194,7 +201,7 @@ def kemory_search(
 ) -> dict[str, Any]:
     query = _required(args, "query")
     body: dict[str, Any] = {
-        "query": cut_query(query),
+        "query": search_query(query),
         "limit": _limit(args.get("limit"), config.max_recall_results),
         "search_mode": "hybrid",
     }

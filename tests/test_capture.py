@@ -118,6 +118,17 @@ def test_quoted_key_secrets_redacted_in_capture(start_provider: StartProvider) -
     assert content.count("[REDACTED]") == 1
 
 
+def test_user_flag_password_redacted_in_capture(start_provider: StartProvider) -> None:
+    running = start_provider()
+
+    running.turns("curl -u admin:S3cretPassw0rd https://x.test", "second", "third")
+    assert running.server.wait_for_posts(1)
+
+    content = running.posts()[0].body["content"]
+    assert "curl -u admin:[REDACTED] https://x.test" in content
+    assert "S3cretPassw0rd" not in content
+
+
 def test_only_user_content_is_sent(start_provider: StartProvider) -> None:
     running = start_provider()
     injected = (
