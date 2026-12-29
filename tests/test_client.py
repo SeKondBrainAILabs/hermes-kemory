@@ -1,8 +1,10 @@
+import http.client
 import json
 import logging
 import platform
 import threading
 import time
+import urllib.error
 from collections.abc import Callable
 from typing import Any
 
@@ -516,3 +518,95 @@ def test_join_bounds_a_call_that_ignores_its_socket_timeout(
         assert time.monotonic() - started < 1.5
     finally:
         release.set()
+
+
+def test_second_caller_times_out_while_another_thread_looks_up_the_org(
+    fake_kemory: FakeKemory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = make_client(fake_kemory.url)
+    real_open = client._opener.open
+    looking_up = threading.Event()
+    release = threading.Event()
+    opened: list[str] = []
+
+    def held_open(request: Any, *args: Any, **kwargs: Any) -> Any:
+        opened.append(request.full_url)
+        looking_up.set()
+        release.wait(30)
+        return real_open(request, *args, **kwargs)
+
+    monkeypatch.setattr(client._opener, "open", held_open)
+    first_results: list[Any] = []
+    errors: list[KemoryError] = []
+
+    def second_call() -> None:
+        try:
+            search(client, deadline=0.2)
+        except KemoryError as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=lambda: first_results.append(search(client, 30)), daemon=True)
+    second = threading.Thread(target=second_call, daemon=True)
+    first.start()
+    try:
+        assert looking_up.wait(5)
+        second.start()
+        second.join(5)
+        # The second caller must give up while the first still holds the lookup.
+        assert not second.is_alive()
+        assert [error.kind for error in errors] == ["timeout"]
+        assert opened == [fake_kemory.url + ME_ORGS]
+    finally:
+        release.set()
+        first.join(5)
+    assert first_results == [{"items": []}]
+
+
+def test_spent_deadline_is_a_timeout_and_sends_nothing(
+    fake_kemory: FakeKemory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = make_client(fake_kemory.url)
+    search(client)
+    started: list[str] = []
+
+    def record_start(target: Callable[[], None], *, name: str, daemon: bool) -> threading.Thread:
+        started.append(name)
+        return threading.Thread(target=target, name=name, daemon=daemon)
+
+    monkeypatch.setattr("hermes_kemory.client.spawn_context_thread", record_start)
+    with pytest.raises(KemoryError) as exc_info:
+        search(client, deadline=0)
+    assert exc_info.value.kind == "timeout"
+    assert started == []
+
+
+def test_connect_timeout_is_a_timeout_not_a_network_error(
+    fake_kemory: FakeKemory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = make_client(fake_kemory.url)
+    search(client)
+
+    def connect_timeout(*args: Any, **kwargs: Any) -> None:
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr(client._opener, "open", connect_timeout)
+    with pytest.raises(KemoryError) as exc_info:
+        search(client)
+    assert exc_info.value.kind == "timeout"
+
+
+def test_unexpected_worker_failure_is_a_network_error_without_the_key(
+    fake_kemory: FakeKemory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = make_client(fake_kemory.url)
+    search(client)
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise http.client.BadStatusLine(f"garbage {API_KEY}")
+
+    monkeypatch.setattr(client._opener, "open", broken)
+    with pytest.raises(KemoryError) as exc_info:
+        search(client)
+    assert exc_info.value.kind == "network"
+    assert "garbage" in str(exc_info.value)
+    assert API_KEY not in str(exc_info.value)
