@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -549,3 +550,86 @@ def test_capture_requests_carry_org_header(start_provider: StartProvider, trigge
     assert post.headers["X-Organization-ID"] == KEY_ORG_ID
     assert post.headers["X-API-Key"]
     assert running.server.paths()[0] == "/api/v1/me/orgs"
+
+
+def capture_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "hermes_kemory.capture" and r.levelno >= logging.WARNING
+    ]
+
+
+def capture_two_batches_then_repeat(running: Running) -> None:
+    """Capture two digests, report the same prompts again, and let the writer finish."""
+    running.turns("one", "two", "three")
+    assert running.server.wait_for_posts(1)
+    running.turns("four", "five", "six")
+    assert running.server.wait_for_posts(2)
+    running.turns("one", "two", "three", "four", "five", "six")
+    running.provider.shutdown()
+
+    assert [body_lines(post) for post in running.posts()] == [
+        ["- one", "- two", "- three"],
+        ["- four", "- five", "- six"],
+    ]
+
+
+def test_unwritable_state_dir_warns_on_each_save_and_capture_continues(
+    start_provider: StartProvider,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    running = start_provider()
+    state_dir = running.state_file().parent
+    state_dir.mkdir(parents=True)
+    state_dir.chmod(0o500)
+    real_chmod = Path.chmod
+
+    # Capture restores the mode of a directory it owns, so stand in for one it does not own.
+    def chmod(path: Path, mode: int) -> None:
+        if path == state_dir:
+            raise PermissionError("not the owner")
+        real_chmod(path, mode)
+
+    monkeypatch.setattr(Path, "chmod", chmod)
+
+    capture_two_batches_then_repeat(running)
+
+    assert (
+        capture_warnings(caplog) == ["Kemory capture state could not be saved: not the owner"] * 2
+    )
+    assert list(state_dir.iterdir()) == []
+
+
+def test_state_path_is_a_directory_warns_and_leaves_no_tmp_file(
+    start_provider: StartProvider, caplog: pytest.LogCaptureFixture
+) -> None:
+    running = start_provider()
+    running.state_file().mkdir(parents=True)
+
+    capture_two_batches_then_repeat(running)
+
+    # One warning for the failed read, then one for each failed save.
+    unreadable, *unsaved = capture_warnings(caplog)
+    assert "is unreadable" in unreadable
+    assert len(unsaved) == 2
+    assert all("could not be saved" in message for message in unsaved)
+    assert list(running.state_file().parent.iterdir()) == [running.state_file()]
+
+
+def test_captured_that_is_not_a_list_warns_once_and_is_replaced(
+    start_provider: StartProvider, caplog: pytest.LogCaptureFixture
+) -> None:
+    running = start_provider()
+    running.state_file().parent.mkdir(parents=True)
+    running.state_file().write_text(json.dumps({"captured": "abc"}))
+
+    capture_two_batches_then_repeat(running)
+
+    (warning,) = capture_warnings(caplog)
+    assert "captured is not a list of strings" in warning
+    assert captured_hashes(running) == [
+        sha(p) for p in ("one", "two", "three", "four", "five", "six")
+    ]
+    assert list(running.state_file().parent.iterdir()) == [running.state_file()]
