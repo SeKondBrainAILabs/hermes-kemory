@@ -89,6 +89,19 @@ def test_active_org_is_preferred_and_first_row_is_the_fallback(fake_kemory: Fake
     assert fake_kemory.requests[-1].headers["X-Organization-ID"] == "org-a"
 
 
+@pytest.mark.parametrize("truthy", ["false", 1])
+def test_only_a_row_with_active_exactly_true_is_preferred(
+    fake_kemory: FakeKemory, truthy: object
+) -> None:
+    rows = [{"org_id": "org-a", "active": truthy}, {"org_id": "org-b", "active": True}]
+    fake_kemory.reply("GET", ME_ORGS, 200, rows, times=1)
+    client = make_client(fake_kemory.url)
+    search(client)
+
+    assert client.org_id == "org-b"
+    assert fake_kemory.requests[-1].headers["X-Organization-ID"] == "org-b"
+
+
 def test_me_orgs_called_once_per_client(fake_kemory: FakeKemory) -> None:
     client = make_client(fake_kemory.url)
     errors: list[BaseException] = []
