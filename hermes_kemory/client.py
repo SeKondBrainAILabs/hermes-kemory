@@ -277,7 +277,7 @@ class KemoryClient:
                 return None
             try:
                 return json.loads(reply.body)
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise KemoryError(
                     "bad_response",
                     f"Kemory answered HTTP {status} with a body that is not JSON.",
@@ -339,7 +339,7 @@ def _read_limited(resp: Any) -> bytes:
 def _parse_json(raw: bytes) -> Any:
     try:
         return json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 
@@ -360,7 +360,12 @@ def _is_residency(payload: Any) -> bool:
 
 def _residency_message(payload: Any) -> str:
     hosts = payload["detail"].get("target_hosts")
-    where = "no target hosts were given" if hosts is None else f"target hosts: {json.dumps(hosts)}"
+    try:
+        where = (
+            "no target hosts were given" if hosts is None else f"target hosts: {json.dumps(hosts)}"
+        )
+    except RecursionError:  # parsed, but too deep to write back out; still go inert
+        where = "the target hosts could not be read"
     return (
         f"This API key's organisation is hosted in another Kemory region ({where}). "
         f"Set {URL_ENV} to the right host."

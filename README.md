@@ -50,9 +50,9 @@ Hermes 0.22.0 or newer is required.
    missing it shows `Status: not available` with `KEMORY_API_KEY` listed as missing.
 
    `hermes memory status` only checks that the key is set. It does not contact Kemory, so a wrong
-   key still shows `available`. The `kemory config` lines it prints come from a provider that has not connected: `org_id` always
-   reads `not looked up yet`, `last_error` always reads `none`, and `base_url` ignores
-   `kemory.json` (it shows `KEMORY_URL`, else the default).
+   key still shows `available`. Under `kemory config` it prints `base_url`, the URL a session would
+   use: `KEMORY_URL` if set, else `base_url` from `kemory.json`, else the default. A URL the plugin
+   refuses shows as `not usable:` followed by the reason.
 
 ## Configuration
 
@@ -94,9 +94,8 @@ is not a JSON object gives all defaults.
 
 `hermes memory setup` asks for the API key (saved to Hermes's `.env`), `base_url` and `gateways`
 (saved to `$HERMES_HOME/kemory.json`). Set every other key by editing `kemory.json`. Re-running
-`hermes memory setup` offers the defaults for `base_url` and `gateways` again, not the values
-saved in `kemory.json`, because Hermes pre-fills the questions from `config.yaml`. Check
-`kemory.json` after a re-run if you use a custom URL or `gateways: true`.
+`hermes memory setup` offers the `base_url` and `gateways` values saved in `kemory.json`. To go
+back to the default URL, type `https://api.kemory.s9n.ai`.
 
 ### Organisations
 
@@ -158,9 +157,10 @@ conversation history.
   included in what is captured.
 - Secrets are replaced with `[REDACTED]`. This is a pattern match on common credential shapes:
   bearer tokens, `key=value` secrets (`api_key`, `token`, `secret`, `password` and similar, also
-  when the key is quoted, as in JSON or Python dicts: `"api_key": "..."`), `sk-` keys, GitHub, AWS
-  and Slack tokens, JWTs and whole private key blocks. It is pattern-based and will not catch every
-  secret, so do not type secrets you cannot afford to have stored.
+  when the key is quoted, as in JSON or Python dicts: `"api_key": "..."`), the value of an
+  `Authorization: Token` header, `sk-` keys, GitHub, AWS and Slack tokens, JWTs and whole private
+  key blocks. It is pattern-based and will not catch every secret, so do not type secrets you cannot
+  afford to have stored.
 - The password in a `-u user:password` argument (also `-U`, `--user` and `--proxy-user`) is
   redacted too. Any command's `-u` counts, so the text after the colon in another command's value,
   such as docker's `-u node:node`, goes as well.
@@ -231,6 +231,9 @@ uv run hermes plugins validate hermes_kemory
 ```
 
 After the setup steps, `make check` runs those checks.
+
+The tests may connect only to this machine (`127.0.0.1`, `localhost` and `::1`). `pytest-socket`
+makes `socket.connect` to any other host fail, so run `uv sync` again if pytest rejects `--allow-hosts`.
 
 `scripts/fetch-hermes.sh` checks out Hermes v0.22.7 by default. To test against the oldest
 supported release, v0.22.0, pass its commit:
