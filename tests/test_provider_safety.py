@@ -18,6 +18,7 @@ from hermes_kemory.provider import (
     RECALL_ONLY_PLATFORMS,
     KemoryMemoryProvider,
 )
+from hermes_kemory.tools import SUMMARIES_HEADER
 
 from .conftest import API_KEY, StartProvider
 from .fake_kemory import KEY_ORG_ID, FakeKemory
@@ -72,8 +73,12 @@ def test_available_with_a_key_without_any_request_or_file_read(
         opened.append(file)
         return real_open(file, *args, **kwargs)
 
+    def read_text_spy(*args: Any, **kwargs: Any) -> str:
+        opened.append(args)
+        return ""
+
     monkeypatch.setattr(builtins, "open", spy)
-    monkeypatch.setattr(Path, "read_text", lambda *a, **k: opened.append(a) or "")
+    monkeypatch.setattr(Path, "read_text", read_text_spy)
 
     assert running.provider.is_available() is True
     assert running.provider.unavailable_reason() == ""
@@ -278,7 +283,72 @@ def test_auto_recall_off_sends_no_search_but_keeps_the_tools(
     assert bodies_of(fake_kemory, "GET", CONTEXT) == []
 
 
+SUMMARY = {"namespaces": [{"namespace": "user:profile", "summary": "Drinks coffee."}]}
+
+
+def _boom(*args: Any, **kwargs: Any) -> Any:
+    raise RuntimeError("boom")
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_prefetch_returns_empty_and_warns_once_when_recall_raises(
+    start_provider: StartProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    running = start_provider()
+    assert running.provider.wait_for_context(3)
+    monkeypatch.setattr(running.provider, "_recall", _boom)
+    caplog.set_level(logging.WARNING)
+
+    # Called directly: MemoryManager would swallow an exception itself.
+    assert running.provider.prefetch("what do I like?") == ""
+    assert running.provider.recall_status() is None
+    assert _warnings(caplog) == ["Kemory prefetch failed and was skipped"]
+
+
+@pytest.mark.parametrize(
+    ("target", "warning"),
+    [
+        ("spawn_context_thread", "Kemory profile fetch could not start"),
+        ("parse_summaries", "Kemory profile fetch failed and was skipped"),
+    ],
+)
+def test_context_fetch_that_raises_ends_the_wait_with_no_summaries(
+    start_provider: StartProvider,
+    fake_kemory: FakeKemory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    target: str,
+    warning: str,
+) -> None:
+    fake_kemory.reply("GET", CONTEXT, 200, SUMMARY)
+    fake_kemory.reply("POST", SEARCH, 200, HIT)
+    monkeypatch.setattr(f"hermes_kemory.provider.{target}", _boom)
+    caplog.set_level(logging.WARNING)
+
+    running = start_provider()
+
+    assert running.provider.wait_for_context(3)
+    block = running.prefetch("what do I like?")
+    assert "Likes tea." in block
+    assert "Drinks coffee." not in block
+    assert _warnings(caplog) == [warning]
+
+
 GARBAGE = b"\x00not json{"
+
+# What each tool makes of the wrong-shaped replies of _break_server("shapes"). Store and forget
+# do not check the reply's shape, so any 2xx JSON counts as success.
+SHAPES_RESULTS: dict[str, dict[str, Any]] = {
+    "kemory_search": {"results": [{"memory_id": "", "namespace": "", "content": "ok"}]},
+    "kemory_store": {"stored": True, "memory_id": None, "namespace": None},
+    "kemory_forget": {"forgotten": True, "memory_id": "m1"},
+    "kemory_context": {"context": f"{SUMMARIES_HEADER}\n- ok"},
+}
 
 
 def _break_server(server: FakeKemory, how: str) -> None:
@@ -292,12 +362,12 @@ def _break_server(server: FakeKemory, how: str) -> None:
         ):
             server.reply(method, path, 200, GARBAGE)
     elif how == "shapes":
-        server.reply("GET", CONTEXT, 200, {"namespaces": "nope"})
+        server.reply("GET", CONTEXT, 200, {"namespaces": [None, 5, "nope", {"summary": "ok"}]})
         server.reply(
             "POST", SEARCH, 200, {"items": [None, 5, {"content": ["x"]}, {"content": "ok"}]}
         )
         server.reply("POST", "/api/v1/memories", 200, [1, 2])
-        server.reply("DELETE", "/api/v1/memories/m1", 200, "text")
+        server.reply("DELETE", "/api/v1/memories/m1", 200, b'"text"')
     elif how == "html":
         for method, path in (
             ("GET", CONTEXT),
@@ -324,8 +394,9 @@ def test_no_public_method_raises_on_garbage_or_refused(
     assert isinstance(provider.prefetch("a question about tea"), str)
     for name, args in TOOL_CALLS:
         result = json.loads(provider.handle_tool_call(name, args))
-        assert isinstance(result, dict)
-        if how != "shapes":
+        if how == "shapes":
+            assert result == SHAPES_RESULTS[name]
+        else:
             assert "error" in result
     assert isinstance(provider.system_prompt_block(), str)
     assert isinstance(provider.get_tool_schemas(), list)

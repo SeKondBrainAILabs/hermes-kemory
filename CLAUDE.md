@@ -8,6 +8,24 @@ A Hermes memory-provider plugin backed by Kemory.
 - Never add `pyproject.toml` or other packaging files inside `hermes_kemory/`: Hermes copies a plugin's `pyproject.toml` into the user's plugin uv workspace.
 - `hermes_kemory/__init__.py` must define `__version__` before importing `.provider`: `client.py` imports it for the User-Agent, and the other order is a circular import.
 
+## Architecture
+
+Layers of `hermes_kemory/`, top first. "May import" is the complete list for each module; the standard library is not listed.
+
+| Layer | Module | May import from the plugin | May import from Hermes |
+| --- | --- | --- | --- |
+| 5 | `__init__.py` | `provider` | none |
+| 4 | `provider.py` | `capture`, `tools`, `client`, `config` | `agent.memory_provider`, `agent.secret_scope` |
+| 3 | `capture.py` | `client`, `config`, `redact` | `agent.memory_provider` |
+| 3 | `tools.py` | `client`, `config`, `redact` | none |
+| 2 | `client.py` | `config`, and `__version__` from the package | `agent.memory_provider` |
+| 1 | `config.py` | none | `agent.secret_scope` |
+| 1 | `redact.py` | none | none |
+
+- A module never imports one from a higher layer, or another one in its own layer. In particular, only `__init__.py` imports `provider`. The one exception is `client.py` reading `__version__` from the package (see Layout).
+- The plugin reaches Hermes through two modules, `agent.memory_provider` and `agent.secret_scope`. The one exception is `client._hermes_version()`, which imports `hermes_cli` inside a `try` only to report the Hermes version in a request header.
+- Only `config.py` and `provider.py` may import `agent.secret_scope`, so secrets are read nowhere else.
+
 ## Hermes as a dependency
 
 - `hermes-agent` on PyPI is 0.19.0 (2026-07-20) and lacks `spawn_context_thread`. Use Hermes from a git tag (v0.22.x) for tests.

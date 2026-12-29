@@ -93,6 +93,22 @@ def test_rejects_non_https_except_localhost(
         load_config(str(hermes_home))
 
 
+@pytest.mark.parametrize("source", ["env", "file"])
+@pytest.mark.parametrize(
+    "url",
+    ["https://api.example.com:99999", "https://api.example.com:abc", "http://localhost:abc"],
+)
+def test_malformed_port_raises_config_error(
+    url: str, source: str, hermes_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if source == "env":
+        monkeypatch.setenv("KEMORY_URL", url)
+    else:
+        write_config(hermes_home, {"base_url": url})
+    with pytest.raises(ConfigError, match="https"):
+        load_config(str(hermes_home))
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -297,3 +313,14 @@ def test_cli_login_file_is_not_used(
     monkeypatch.delenv("KEMORY_API_KEY")
     with pytest.raises(ConfigError):
         load_config(str(hermes_home))
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_recall_timeout_uses_default(hermes_home: Path, literal: str) -> None:
+    write_config(hermes_home, f'{{"recall_timeout": {literal}}}')
+    assert load_config(str(hermes_home)).recall_timeout == 3.0
+
+
+def test_boolean_max_recall_results_uses_default(hermes_home: Path) -> None:
+    write_config(hermes_home, {"max_recall_results": True})
+    assert load_config(str(hermes_home)).max_recall_results == 6

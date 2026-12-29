@@ -77,7 +77,7 @@ Every other setting lives in `$HERMES_HOME/kemory.json`. All keys are optional.
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `base_url` | `https://api.kemory.s9n.ai` | https URL (http only for 127.0.0.1 and localhost) | The Kemory API URL, unless `KEMORY_URL` is set. |
+| `base_url` | `https://api.kemory.s9n.ai` | https URL (http only for 127.0.0.1 and localhost) with no query or fragment | The Kemory API URL, unless `KEMORY_URL` is set. |
 | `org_id` | `none` | An organisation id | Pins the plugin to one organisation, unless `KEMORY_ORG_ID` is set. |
 | `auto_recall` | `true` | `true` or `false` | Recall a profile summary and matching memories. `false` stops the search and profile requests; the tools still work. |
 | `auto_capture` | `true` | `true` or `false` | Capture what you type. `false` turns capture off. |
@@ -112,15 +112,23 @@ error naming both ids. To work in another organisation, use a key from that orga
 
 The plugin never raises into Hermes. What you see depends on the failure:
 
-- **A bad or not-yet-approved key (HTTP 401)** turns the plugin off for the rest of that session.
-  It logs one warning that names `KEMORY_API_KEY`, in Hermes's logs under `$HERMES_HOME/logs/`,
-  and every `kemory_*` tool returns that message as its error.
+- **A bad or not-yet-approved key (HTTP 401)** turns the plugin off. It logs one warning that
+  names `KEMORY_API_KEY`, in Hermes's logs under `$HERMES_HOME/logs/`, and every `kemory_*` tool
+  returns that message as its error. Switching sessions (`/new`, `/resume`) does not turn it back
+  on: it stays off until Hermes initializes the provider again, so restart Hermes after fixing
+  the problem.
 - **A key from another region** turns the plugin off the same way. Its message names the hosts to
   put in `KEMORY_URL`.
 - **A missing key** leaves the plugin off. It logs one warning, and the tools return an error
   naming `KEMORY_API_KEY`.
-- **Timeouts, HTTP 429 and HTTP 5xx** skip that one call only. The first of each kind is logged as
-  a warning; later ones are logged quietly. The next call is tried as usual.
+- **A failed organisation lookup** (made before the first call with a key, see Organisations
+  above) pauses all calls for 60 seconds, whether the cause is a timeout, a network error, HTTP
+  429, HTTP 5xx or another failure that does not turn the plugin off. Nothing is sent during the
+  pause, and each call fails with the same error. The first call after it tries the lookup again.
+- **Timeouts, HTTP 429 and HTTP 5xx** after a successful lookup skip that one call only. The next
+  call is tried as usual.
+
+The first failure of each kind is logged as a warning; later ones are logged quietly.
 
 ## Where it runs
 
@@ -165,10 +173,11 @@ It is stored as one text memory, visible only to you, in the `user:sessions` nam
 API key's organisation. The memory carries `source: hermes`, the platform, and the Hermes session
 id. Set `auto_capture` to `false` to turn capture off.
 
-### Each prompt is sent at most once
+### When a prompt is sent again
 
-A prompt is marked as captured only after Kemory accepts the post. A failed post is retried at the
-next capture point.
+A prompt is marked as captured only after the plugin sees Kemory accept the post. A failed post is
+retried at the next capture point. That includes a post that times out (`write_timeout`): it is sent
+again with the next capture, even if Kemory had already stored it, so a prompt can be stored twice.
 
 The marks are SHA-256 hashes of captured prompts, with no prompt text, kept in
 `$HERMES_HOME/kemory/captured/`, one file per session. The directory is `0700`, the files are
@@ -210,7 +219,7 @@ installed as a git dependency.
 
 ```sh
 scripts/fetch-hermes.sh
-uv sync --python 3.14
+uv sync
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
@@ -223,7 +232,7 @@ After the setup steps, `make check` runs those checks.
 The tests may connect only to this machine (`127.0.0.1`, `localhost` and `::1`). `pytest-socket`
 makes `socket.connect` to any other host fail, so run `uv sync` again if pytest rejects `--allow-hosts`.
 
-`scripts/fetch-hermes.sh` checks out Hermes v0.22.3 by default. To test against the oldest
+`scripts/fetch-hermes.sh` checks out Hermes v0.22.7 by default. To test against the oldest
 supported release, v0.22.0, pass its commit:
 
 ```sh

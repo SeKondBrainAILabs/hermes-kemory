@@ -3,11 +3,11 @@
 #
 # Usage: scripts/fetch-hermes.sh [sha]
 #
-# The default is v0.22.3. Pass the v0.22.0 sha (e06df9c2eae6901f4c88f464e0ae6e753c0428b8)
+# The default is v0.22.7. Pass the v0.22.0 sha (e06df9c2eae6901f4c88f464e0ae6e753c0428b8)
 # to test against the oldest supported release. An existing .hermes/ is replaced.
 set -euo pipefail
 
-DEFAULT_SHA="5b147ab036d6d19131bff8d20701b5001eab844a" # v0.22.3
+DEFAULT_SHA="b200f5bc60e31588ba2cb60e288029c4a54ba5fa" # v0.22.7
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 
 sha="${1:-$DEFAULT_SHA}"
