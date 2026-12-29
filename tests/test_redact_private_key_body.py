@@ -1,3 +1,4 @@
+import json
 import time
 
 import pytest
@@ -108,6 +109,16 @@ def test_json_escaped_key_is_redacted() -> None:
 def test_unterminated_key_is_redacted() -> None:
     text = f"-----BEGIN RSA PRIVATE KEY-----\n{B1}\n{B2}\nwhat is wrong?"
     assert redact(text) == "[REDACTED]\nwhat is wrong?"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_unterminated_key_in_nested_json_is_redacted(newline: str) -> None:
+    text = newline.join([LINES[0], B1, B2, "what is wrong?"])
+    for _ in range(5):
+        text = json.dumps({"m": text})
+        out = redact(text)
+        assert _body_is_gone(out), text
+        assert "what is wrong?" in out
 
 
 def test_two_blocks_stay_separate() -> None:
