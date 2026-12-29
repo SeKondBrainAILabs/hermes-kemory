@@ -40,7 +40,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 [tool.mypy]
 strict = true
 mypy_path = ".hermes"
-files = ["hermes_kemory"]
+files = ["hermes_kemory", "tests"]
 # Hermes ships no py.typed, and the modules it imports differ between releases, so
 # everything outside this plugin is followed but not reported on.
 follow_imports = "silent"

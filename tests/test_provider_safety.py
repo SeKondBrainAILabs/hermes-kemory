@@ -72,8 +72,12 @@ def test_available_with_a_key_without_any_request_or_file_read(
         opened.append(file)
         return real_open(file, *args, **kwargs)
 
+    def read_text_spy(*args: Any, **kwargs: Any) -> str:
+        opened.append(args)
+        return ""
+
     monkeypatch.setattr(builtins, "open", spy)
-    monkeypatch.setattr(Path, "read_text", lambda *a, **k: opened.append(a) or "")
+    monkeypatch.setattr(Path, "read_text", read_text_spy)
 
     assert running.provider.is_available() is True
     assert running.provider.unavailable_reason() == ""

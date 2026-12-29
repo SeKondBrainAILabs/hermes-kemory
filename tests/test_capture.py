@@ -26,7 +26,7 @@ def sha(text: str) -> str:
 
 def body_lines(post: RecordedRequest) -> list[str]:
     """The '- prompt' lines of a posted digest."""
-    content = post.body["content"]
+    content: str = post.body["content"]
     return content.split("\n\n", 2)[2].split("\n")
 
 
