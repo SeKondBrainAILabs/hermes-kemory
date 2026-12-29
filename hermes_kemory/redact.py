@@ -60,20 +60,57 @@ _PRIVATE_KEY = re.compile(
 )
 
 
+# The end of an escape: \n, \r, \t or \uXXXX from JSON, or a percent-escape (%3D, %3d). Its last
+# character can be a letter, so \b or (?<![a-z]) alone refuses a name that follows it.
+_AFTER_ESCAPE = r"(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2})"
+
+# An Authorization header up to its scheme word.
+# (?<![a-z]) instead of \b lets HTTP_AUTHORIZATION and PROXY_AUTHORIZATION (WSGI/CGI env, Django
+# request.META, PHP $_SERVER) match, and the name also matches right after an escape. A quote may
+# have up to 32 backslashes before it (JSON nested in JSON: each level adds more). The separator
+# accepts ':', '=', '=>' (Ruby/PHP), an optional ']' after a quoted subscript
+# (headers['Authorization'] =), ',' after a quoted name (Java setRequestProperty) and whitespace
+# before a quote (nginx proxy_set_header, Apache RequestHeader). ':=' (Go) is accepted too.
+# Whitespace is [ \t] so a match never crosses a line.
+_AUTH_HEADER = (
+    r"(?i)(?:(?<![a-z])|" + _AFTER_ESCAPE + r")authorization"
+    r'(?:\\{0,32}["\']?\]?[ \t]{0,16}(?::=|[:=]>?)|\\{0,32}["\'][ \t]{0,16},'
+    r'|[ \t]{1,16}(?=\\{0,32}["\']))'
+    r'[ \t]{0,16}\\{0,32}["\']?'
+)
+
+# The credential in an Authorization: Token header (Django REST Framework, GitHub's classic
+# tokens). It is its own pattern, not a branch of _CREDENTIAL: a branch there would win the
+# leftmost match and swallow a following keyword match. Only group 1, the value, is redacted, so
+# the header name and scheme stay readable. The value may not start with $, < or {, and it needs a
+# digit, '=', a ':' with more after it, or a lowercase letter followed later by an uppercase one
+# (case-sensitive), because 'token' starts ordinary sentences: 'token expired:' and
+# 'token missing/invalid' stay. Both lookahead branches use classes that cannot backtrack into
+# each other, so the scan is linear. The final {5,} is uncapped: a 512 cap leaves the tail of a
+# longer token in clear. It is one greedy run at the end of the pattern, so the scan stays linear;
+# every other quantifier is bounded.
+AUTH_TOKEN = re.compile(
+    _AUTH_HEADER + r"token[ \t]{1,16}"
+    r'(?=[^\s"\'\\,;]{0,511}(?:[0-9=]|:[^\s"\'\\,;])'
+    r'|(?-i:[^\s"\'\\,;a-z]{0,511}[a-z][^\s"\'\\,;A-Z]{0,510}[A-Z]))'
+    r'([^\s"\'\\,;$<{][^\s"\'\\,;]{5,})'
+)
+
+
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
     text = _PRIVATE_KEY.sub(REDACTED, text)
-    # Both patterns search the same text: replacing one's matches first would hide some of the
-    # other's. Overlapping matches become one placeholder.
+    # All patterns search the same text and overlapping matches become one placeholder. Separate
+    # .sub() passes would let one pattern's edit hide a match from the next.
     spans = sorted(
-        match.span()
-        for pattern in (_CREDENTIAL, _NESTED_ASSIGNMENT)
-        for match in pattern.finditer(text)
+        [m.span() for m in _CREDENTIAL.finditer(text)]
+        + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
+        + [m.span(1) for m in AUTH_TOKEN.finditer(text)]
     )
     parts: list[str] = []
-    end = 0
-    for start, stop in spans:
-        if start >= end:
-            parts += [text[end:start], REDACTED]
-        end = max(end, stop)
-    return "".join(parts) + text[end:]
+    pos = 0  # end of the last merged span
+    for start, end in spans:
+        if start >= pos:
+            parts += [text[pos:start], REDACTED]
+        pos = max(pos, end)
+    return "".join(parts) + text[pos:]
