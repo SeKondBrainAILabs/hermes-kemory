@@ -9,6 +9,9 @@ _KEY_WORD = (
     r"(?:api[_-]?key|api[_-]?token|access[_-]?token|auth[_-]?token"
     r"|token|secret|password|passwd|pwd)"
 )
+# The closing quote of a quoted key word, and the value after the assignment sign.
+_KEY_QUOTE = r"(?:\\*[\"'])?"
+_VALUE = r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
 
 # ASCII-only \w and \s keep the pattern close to the one used by Kemory's other agent hooks. This
 # version also accepts a quoted, optionally backslash-escaped key word ("api_key": "...",
@@ -18,8 +21,7 @@ _KEY_WORD = (
 # password is worse.
 _CREDENTIAL = re.compile(
     r"(bearer\s+[\w\-\.]{8,}"
-    r"|" + _KEY_WORD + r"(?:\\*[\"'])?\s*[:=]>?\s*(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
-    r"|sk-[A-Za-z0-9]{16,}"
+    r"|" + _KEY_WORD + _KEY_QUOTE + r"\s*[:=]>?\s*" + _VALUE + r"|sk-[A-Za-z0-9]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
@@ -35,12 +37,7 @@ _CREDENTIAL = re.compile(
 # on the whole run keeps long inputs fast.
 _BREAK = r"(?:\s|\\{1,32}[nrt]){0,256}"
 _NESTED_ASSIGNMENT = re.compile(
-    _KEY_WORD
-    + r"(?:\\*[\"'])?"
-    + _BREAK
-    + r"[:=]>?"
-    + _BREAK
-    + r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}",
+    _KEY_WORD + _KEY_QUOTE + _BREAK + r"[:=]>?" + _BREAK + _VALUE,
     re.IGNORECASE | re.ASCII,
 )
 
