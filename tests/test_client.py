@@ -16,6 +16,7 @@ from .fake_kemory import KEY_ORG_ID, FakeKemory
 API_KEY = "kmk_live_SECRETSECRET0123"
 SEARCH = "/api/v1/memories/search"
 ME_ORGS = "/api/v1/me/orgs"
+DEEP = b"[" * 100_000
 
 
 def make_client(
@@ -365,6 +366,64 @@ def test_non_json_success_body_is_bad_response(fake_kemory: FakeKemory) -> None:
     assert (exc_info.value.kind, exc_info.value.status) == ("bad_response", 200)
     assert client.inert_reason is None
     assert search(client) == {"items": []}
+
+
+def test_deeply_nested_success_body_is_bad_response(fake_kemory: FakeKemory) -> None:
+    client = make_client(fake_kemory.url)
+    fake_kemory.reply("POST", SEARCH, 200, DEEP)
+
+    with pytest.raises(KemoryError) as exc_info:
+        search(client)
+    assert exc_info.value.kind == "bad_response"
+
+
+def test_401_with_deeply_nested_body_still_goes_inert(fake_kemory: FakeKemory) -> None:
+    client = make_client(fake_kemory.url)
+    fake_kemory.reply("POST", SEARCH, 401, DEEP)
+
+    with pytest.raises(KemoryInert) as exc_info:
+        search(client)
+    assert exc_info.value.kind == "unauthorized"
+
+
+def test_deeply_nested_org_lookup_is_not_retried_on_every_request(
+    fake_kemory: FakeKemory,
+) -> None:
+    client = make_client(fake_kemory.url)
+    fake_kemory.reply("GET", ME_ORGS, 200, DEEP)
+
+    for _ in range(3):
+        with pytest.raises(KemoryError) as exc_info:
+            search(client)
+        assert exc_info.value.kind == "org_lookup"
+    assert fake_kemory.paths() == [ME_ORGS]
+
+
+def test_403_residency_with_unprintable_target_hosts_still_goes_inert(
+    fake_kemory: FakeKemory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Real nesting cannot do this reliably: the depth json.dumps rejects but json.loads accepts
+    # depends on the Python version and stack size.
+    hosts = {"api": "too deep"}
+    real_dumps = json.dumps
+
+    def dumps(value: Any, *args: Any, **kwargs: Any) -> str:
+        if value == hosts:
+            raise RecursionError
+        return real_dumps(value, *args, **kwargs)
+
+    detail = {"code": "ORG_WRONG_RESIDENCY_CELL", "target_hosts": hosts}
+    # A str, because the fake server would encode a dict with the same json.dumps.
+    fake_kemory.reply("GET", ME_ORGS, 403, real_dumps({"detail": detail}))
+    monkeypatch.setattr(json, "dumps", dumps)
+    client = make_client(fake_kemory.url)
+
+    for _ in range(2):
+        with pytest.raises(KemoryInert) as exc_info:
+            search(client)
+        assert exc_info.value.kind == "wrong_region"
+        assert "KEMORY_URL" in str(exc_info.value)
+    assert fake_kemory.paths() == [ME_ORGS]
 
 
 def test_empty_success_body_is_none(fake_kemory: FakeKemory) -> None:
