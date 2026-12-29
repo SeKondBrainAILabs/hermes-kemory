@@ -146,7 +146,7 @@ def test_org_lookup_failure_skips_then_retries_after_60s(fake_kemory: FakeKemory
     assert str(second.value) == str(first.value)
     assert fake_kemory.paths() == [ME_ORGS]
 
-    clock.now += 2
+    clock.now += 1
     search(client)
     assert fake_kemory.paths() == [ME_ORGS, ME_ORGS, SEARCH]
     assert fake_kemory.requests[-1].headers["X-Organization-ID"] == KEY_ORG_ID
