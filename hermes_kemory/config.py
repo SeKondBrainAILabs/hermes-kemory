@@ -1,7 +1,8 @@
 """Settings for the Kemory provider.
 
-The API key, URL and organisation pin come from Hermes's secret scope; everything else comes from
-$HERMES_HOME/kemory.json. No other file is read.
+The API key comes only from Hermes's secret scope. The URL and organisation pin come from the secret
+scope first, then $HERMES_HOME/kemory.json; the URL has a built-in default. Every other setting
+comes from kemory.json. No other file is read.
 """
 
 import json
