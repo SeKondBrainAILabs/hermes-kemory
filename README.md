@@ -229,7 +229,7 @@ uv run hermes plugins validate hermes_kemory
 
 After the setup steps, `make check` runs those checks.
 
-`scripts/fetch-hermes.sh` checks out Hermes v0.22.3 by default. To test against the oldest
+`scripts/fetch-hermes.sh` checks out Hermes v0.22.7 by default. To test against the oldest
 supported release, v0.22.0, pass its commit:
 
 ```sh

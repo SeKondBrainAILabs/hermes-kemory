@@ -10,6 +10,10 @@ dependencies = []
 # development (tests, lint, types) and is never installed with the plugin.
 [tool.uv]
 package = false
+# Hermes's browser-harness dependency still pins pillow 12.3.0, which has known
+# vulnerabilities. Hermes overrides it in its own [tool.uv], which uv ignores for
+# a path dependency, so repeat it here. Keep it equal to Hermes's Pillow pin.
+override-dependencies = ["Pillow==13.0.0"]
 
 [dependency-groups]
 dev = [
