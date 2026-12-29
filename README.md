@@ -94,9 +94,8 @@ is not a JSON object gives all defaults.
 
 `hermes memory setup` asks for the API key (saved to Hermes's `.env`), `base_url` and `gateways`
 (saved to `$HERMES_HOME/kemory.json`). Set every other key by editing `kemory.json`. Re-running
-`hermes memory setup` offers the defaults for `base_url` and `gateways` again, not the values
-saved in `kemory.json`, because Hermes pre-fills the questions from `config.yaml`. Check
-`kemory.json` after a re-run if you use a custom URL or `gateways: true`.
+`hermes memory setup` offers the `base_url` and `gateways` values saved in `kemory.json`. To go
+back to the default URL, type `https://api.kemory.s9n.ai`.
 
 ### Organisations
 

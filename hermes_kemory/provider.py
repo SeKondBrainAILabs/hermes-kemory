@@ -21,6 +21,7 @@ from agent.memory_provider import (
     spawn_context_thread,
 )
 from agent.secret_scope import get_secret
+from hermes_constants import get_hermes_home
 
 from .capture import (
     WHEN_BEFORE_COMPACTION,
@@ -164,6 +165,9 @@ class KemoryMemoryProvider(MemoryProvider):
 
     @_never_raises(_no_fields)
     def get_config_schema(self) -> list[dict[str, Any]]:
+        # The setup wizard offers these defaults and saves what is accepted, so offer the saved
+        # values: otherwise a re-run overwrites them. Read on every call, as they can change.
+        saved = read_config_file(str(get_hermes_home()))
         return [
             {
                 "key": "api_key",
@@ -175,7 +179,7 @@ class KemoryMemoryProvider(MemoryProvider):
             {
                 "key": "base_url",
                 "description": "Kemory API URL",
-                "default": DEFAULT_BASE_URL,
+                "default": _text(saved.get("base_url")) or DEFAULT_BASE_URL,
             },
             {
                 "key": "gateways",
@@ -184,7 +188,8 @@ class KemoryMemoryProvider(MemoryProvider):
                     "where one conversation can mix people"
                 ),
                 "choices": ["false", "true"],
-                "default": "false",
+                # A string, because the wizard looks it up in choices.
+                "default": "true" if saved.get("gateways") is True else "false",
             },
         ]
 
