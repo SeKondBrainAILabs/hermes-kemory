@@ -186,12 +186,14 @@ memory, so they are lost if Hermes stops before the next capture point.
 
 ### What else goes to Kemory
 
-- For each non-trivial prompt, its first 1000 characters as a search query. Greetings,
+- For each non-trivial prompt, a search query: the prompt's first 1000 characters after secrets
+  are replaced with `[REDACTED]`, by the same pattern match as capture. Greetings,
   acknowledgements and slash commands send nothing.
 - A profile summary request at the start of a session. `auto_recall: false` stops this and the
   search requests.
 - The workspace path (Hermes's working directory) in the header of each capture.
-- Whatever the agent passes to a memory tool, such as a search query or a memory to store.
+- Whatever the agent passes to a memory tool, such as a search query or a memory to store. The
+  query and the memory's content are redacted first.
 - On every request: your API key, the plugin version, the Hermes version, and your OS name and
   machine type (the `User-Agent` and `X-Kemory-Client` headers).
 
@@ -202,8 +204,8 @@ Assistant replies and tool output are never sent.
 Each tool returns JSON. An error comes back as `{"error": ...}` instead of breaking the turn.
 
 - **`kemory_search(query, namespace?, limit?)`** searches your memories by meaning. `limit` is 1-20
-  and defaults to `max_recall_results`. Returns `{"results": [{"memory_id", "namespace",
-  "content"}]}`.
+  and defaults to `max_recall_results`. The query is redacted first. Returns
+  `{"results": [{"memory_id", "namespace", "content"}]}`.
 - **`kemory_store(content, namespace?)`** saves a memory. The content is redacted first. When no
   namespace is given, Kemory picks one by topic. Returns `{"stored": true, "memory_id",
   "namespace"}`.

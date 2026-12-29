@@ -35,9 +35,12 @@ class Hit:
     content: str
 
 
-def cut_query(query: str) -> str:
-    """The first MAX_QUERY_CHARS characters (not bytes) of a search query."""
-    return query[:MAX_QUERY_CHARS]
+def search_query(query: str) -> str:
+    """The query as sent to Kemory: redacted, then cut to MAX_QUERY_CHARS characters (not bytes).
+
+    Redaction comes first: a cut can leave part of a secret that the pattern no longer matches.
+    """
+    return redact(query)[:MAX_QUERY_CHARS]
 
 
 def parse_hits(reply: Any, *, max_chars: int | None = None) -> list[Hit]:
@@ -194,7 +197,7 @@ def kemory_search(
 ) -> dict[str, Any]:
     query = _required(args, "query")
     body: dict[str, Any] = {
-        "query": cut_query(query),
+        "query": search_query(query),
         "limit": _limit(args.get("limit"), config.max_recall_results),
         "search_mode": "hybrid",
     }
