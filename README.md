@@ -50,9 +50,9 @@ Hermes 0.22.0 or newer is required.
    missing it shows `Status: not available` with `KEMORY_API_KEY` listed as missing.
 
    `hermes memory status` only checks that the key is set. It does not contact Kemory, so a wrong
-   key still shows `available`. The `kemory config` lines it prints come from a provider that has not connected: `org_id` always
-   reads `not looked up yet`, `last_error` always reads `none`, and `base_url` ignores
-   `kemory.json` (it shows `KEMORY_URL`, else the default).
+   key still shows `available`. Under `kemory config` it prints `base_url`, the URL a session would
+   use: `KEMORY_URL` if set, else `base_url` from `kemory.json`, else the default. A URL the plugin
+   refuses shows as `not usable:` followed by the reason.
 
 ## Configuration
 
