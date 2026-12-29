@@ -112,11 +112,12 @@ def test_me_orgs_called_once_per_client(fake_kemory: FakeKemory) -> None:
         except BaseException as exc:
             errors.append(exc)
 
-    workers = [threading.Thread(target=call) for _ in range(6)]
+    workers = [threading.Thread(target=call, daemon=True) for _ in range(6)]
     for worker in workers:
         worker.start()
     for worker in workers:
-        worker.join()
+        worker.join(timeout=5)
+    assert not any(worker.is_alive() for worker in workers)
 
     assert errors == []
     assert fake_kemory.paths().count(ME_ORGS) == 1
