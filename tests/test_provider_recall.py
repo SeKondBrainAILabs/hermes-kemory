@@ -57,6 +57,21 @@ def test_first_prefetch_has_summaries_and_hits_in_one_block(
     assert fake_kemory.paths("GET").count(CONTEXT) == 1
 
 
+def test_non_object_namespace_rows_do_not_drop_the_valid_summaries(
+    start_provider: StartProvider, fake_kemory: FakeKemory
+) -> None:
+    valid_first, valid_last = PROFILE["namespaces"]
+    rows = ["not a row", valid_first, None, 7, ["nested"], valid_last]
+    fake_kemory.reply("GET", CONTEXT, 200, {"namespaces": rows})
+    running = start_provider()
+    assert running.provider.wait_for_context(5)
+
+    block = running.prefetch("what do I like?")
+
+    assert "- [user:profile] Prefers short answers." in block
+    assert "- [work:projects] Builds a Hermes plugin." in block
+
+
 def test_later_prefetch_has_hits_only(
     start_provider: StartProvider, fake_kemory: FakeKemory
 ) -> None:
