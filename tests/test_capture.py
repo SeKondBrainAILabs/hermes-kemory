@@ -394,6 +394,67 @@ def test_shutdown_bounded_when_server_hangs(start_provider: StartProvider) -> No
     assert 4.0 < elapsed < 5.5
 
 
+def initialize_again(running: Running) -> None:
+    """Initialize the provider that is already running, as Hermes would."""
+    running.manager.initialize_all(
+        session_id="s1", hermes_home=str(running.home), platform="cli", agent_context="primary"
+    )
+
+
+def test_reinitialize_posts_pending_prompts_once_and_keeps_the_mark(
+    start_provider: StartProvider,
+) -> None:
+    running = start_provider()
+    running.turns("one", "two")
+    running.server.wait_quiet()
+    assert running.posts() == []
+
+    initialize_again(running)
+
+    # No wait here: the post has been answered by the time initialize returns.
+    (post,) = running.posts()
+    assert body_lines(post) == ["- one", "- two"]
+    assert post.body["session_id"] == "s1"
+    assert post.body["metadata"]["capture_kind"] == "flush"
+    assert captured_hashes(running) == [sha("one"), sha("two")]
+
+    running.turns("one", "two", "three", "four")
+    running.server.wait_quiet()
+    assert len(running.posts()) == 1
+
+    running.turn("five")
+    assert running.server.wait_for_posts(2)
+    assert body_lines(running.posts()[1]) == ["- three", "- four", "- five"]
+
+
+def test_reinitialize_waits_for_the_running_post_and_stops_the_old_writer(
+    start_provider: StartProvider,
+) -> None:
+    running = start_provider()
+    running.server.reply("POST", MEMORIES, 201, {"memory_id": "m"}, delay=0.5, times=1)
+    running.turns("one", "two", "three")
+    assert running.server.wait_for_posts(1)
+    running.turn("four")
+    old = running.provider._capture
+    assert old is not None
+    worker = old._worker
+    assert worker is not None and worker.is_alive()
+
+    initialize_again(running)
+
+    assert [body_lines(post) for post in running.posts()] == [
+        ["- one", "- two", "- three"],
+        ["- four"],
+    ]
+    assert captured_hashes(running) == [sha(p) for p in ("one", "two", "three", "four")]
+    assert not worker.is_alive()
+    assert running.provider._capture is not old
+
+    running.provider.on_session_end([])
+    running.server.wait_quiet()
+    assert len(running.posts()) == 2
+
+
 def test_sync_turn_does_not_block(start_provider: StartProvider) -> None:
     running = start_provider(write_timeout=2)
     running.server.reply("POST", MEMORIES, 201, {"memory_id": "m"}, delay=5)
