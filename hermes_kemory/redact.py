@@ -41,6 +41,27 @@ _NESTED_ASSIGNMENT = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 
+# Go's short declaration, password := "...". The value may sit inside a []byte(...), [N]byte(...),
+# []rune(...) or string(...) conversion, two deep. It is its own pattern because ':=' in the shared
+# separator leaks a value nested in the declared one: token := &oauth2.Token{AccessToken: "..."}
+# would match from 'token' and end after 'AccessToken:'. The lookahead keeps a declared name on the
+# next line from being taken as the value. The '+' after the second _BREAK makes it possessive, so
+# an escaped line break is not given back and the lookahead holds in nested JSON.
+_GO_CONVERSION = r"(?:(?:(?:\[[0-9]{0,8}\](?:byte|rune)|string)\(" + _BREAK + r"){1,2})?"
+_GO_DECLARATION = re.compile(
+    _KEY_WORD
+    + _KEY_QUOTE
+    + _BREAK
+    + r":="
+    + _BREAK
+    + r"+(?!\w{1,64}"
+    + _BREAK
+    + r":=)"
+    + _GO_CONVERSION
+    + _VALUE,
+    re.IGNORECASE | re.ASCII,
+)
+
 
 # A private key is secret in its body, not its header, so this takes the whole block, BEGIN line to
 # END line (PEM, OpenSSH and PGP). It runs as its own pass before _CREDENTIAL: inside _CREDENTIAL, a
@@ -105,6 +126,7 @@ def redact(text: str) -> str:
     spans = sorted(
         [m.span() for m in _CREDENTIAL.finditer(text)]
         + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
+        + [m.span() for m in _GO_DECLARATION.finditer(text)]
         + [m.span(1) for m in AUTH_TOKEN.finditer(text)]
     )
     parts: list[str] = []
