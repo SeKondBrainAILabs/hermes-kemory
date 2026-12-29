@@ -41,7 +41,42 @@ _PRIVATE_KEY = re.compile(
     re.IGNORECASE,
 )
 
+# Keys with '-' or '_' inside (sk-proj-, sk-ant-, sk-svcacct-) and GitHub fine-grained tokens. They
+# are not branches of _CREDENTIAL: the leftmost match wins, so in `sk-prod-db-password: <value>` the
+# key shape would take the name and leave the value.
+# The word boundary leaves names such as task- and disk- alone; the lookbehinds add back a key that
+# directly follows an escaped newline, a \uXXXX escape or a percent escape. ASCII-only, so that a
+# key directly after CJK text still has a boundary before it.
+# Two limits: an `sk-` key with a dash that is glued to a letter, digit or underscore stays (except
+# after those escapes), and an ordinary dashed name with 16 or more characters after `sk-`, such as
+# sk-learn-compatible-estimator, is redacted.
+_AFTER_ESCAPE = r"(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})|(?<=%[0-9A-Fa-f]{2})"
+_SK_DASHED = re.compile(
+    r"(?:\b|" + _AFTER_ESCAPE + r")sk-[A-Za-z0-9_-]{16,}", re.IGNORECASE | re.ASCII
+)
+_GITHUB_PAT = re.compile(r"github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}")
+
 
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
-    return _CREDENTIAL.sub(REDACTED, _PRIVATE_KEY.sub(REDACTED, text))
+    text = _PRIVATE_KEY.sub(REDACTED, text)
+    # Every pattern reads the same text and overlapping matches are merged, so one pattern cannot
+    # cut a match short or hide it from another.
+    spans = sorted(
+        match.span()
+        for pattern in (_CREDENTIAL, _SK_DASHED, _GITHUB_PAT)
+        for match in pattern.finditer(text)
+    )
+    merged: list[tuple[int, int]] = []
+    for start, end in spans:
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    pieces: list[str] = []
+    kept_from = 0
+    for start, end in merged:
+        pieces += (text[kept_from:start], REDACTED)
+        kept_from = end
+    pieces.append(text[kept_from:])
+    return "".join(pieces)

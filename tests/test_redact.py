@@ -63,7 +63,77 @@ def test_short_values_are_not_credentials() -> None:
         "What does the secret ingredient do?",
         "Explain bearer of bad news",
         "",
+        "multi-task-learning-pipeline-tuning",
+        "check the disk-space-monitoring-dashboard",
+        "github_pat_expiry_warning_threshold",
+        "sk-proj-short",
     ],
 )
 def test_keeps_ordinary_prose(prose: str) -> None:
     assert redact(prose) == prose
+
+
+MODERN_KEYS = [
+    "sk-" + "proj-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z",
+    "sk-" + "ant-" + "api03-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z_AbCdEf-GhIjKl",
+    "github_" + "pat_" + "11ABCDEFG0" + "a" * 12 + "_" + "B" * 59,
+]
+MODERN_KEY_IDS = ["openai-project", "anthropic", "github-fine-grained-pat"]
+
+
+@pytest.mark.parametrize("key", MODERN_KEYS, ids=MODERN_KEY_IDS)
+def test_redacts_modern_key_shapes(key: str) -> None:
+    assert redact(f"before {key} after") == "before [REDACTED] after"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "sk-" + "svcacct-" + "Zz9_" * 10,
+        "sk-" + "A1b2" * 5 + "-tail_" + "B" * 8,
+        "sk-" + "proj-" + "Q7x" * 5 + "sk-" + "A" * 16 + "_" + "TAIL" * 3,
+    ],
+    ids=["other-prefix", "dash-after-long-run", "long-run-in-the-middle"],
+)
+def test_redacts_whole_sk_key_with_dashes_anywhere(key: str) -> None:
+    assert redact(f"before {key} after") == "before [REDACTED] after"
+
+
+@pytest.mark.parametrize("key", MODERN_KEYS, ids=MODERN_KEY_IDS)
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [
+        (r"\n", ""),
+        ("q=key%3D", "&x=1"),
+        (r"\u003c", ">"),
+        ("是", ""),
+        ("(", ")."),
+        ('"', '",'),
+    ],
+    ids=["escaped-newline", "percent-encoded", "unicode-escape", "cjk", "parentheses", "quotes"],
+)
+def test_redacts_modern_keys_next_to_escapes_and_punctuation(
+    prefix: str, suffix: str, key: str
+) -> None:
+    assert redact(prefix + key + suffix) == prefix + "[REDACTED]" + suffix
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("sk-prod-db-password: hunter2hunter2", "hunter2hunter2"),
+        ("export SK-STAGING-API_TOKEN=abcdef123456", "abcdef123456"),
+        (
+            "sk-"
+            + "build-cache-key-"
+            + "eyJhbGciOiJIUzI1NiJ9."
+            + "eyJzdWIiOiIxMjM0In0."
+            + "SIG" * 4,
+            "SIG" * 4,
+        ),
+        (MODERN_KEYS[2] + "password=hunter2hunter2", "hunter2hunter2"),
+    ],
+    ids=["password-label", "token-label", "jwt", "password-after-github-pat"],
+)
+def test_key_shaped_name_does_not_hide_the_secret_after_it(text: str, secret: str) -> None:
+    assert secret not in redact(text)
