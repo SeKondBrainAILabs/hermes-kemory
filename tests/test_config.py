@@ -93,6 +93,22 @@ def test_rejects_non_https_except_localhost(
         load_config(str(hermes_home))
 
 
+@pytest.mark.parametrize("source", ["env", "file"])
+@pytest.mark.parametrize(
+    "url",
+    ["https://api.example.com:99999", "https://api.example.com:abc", "http://localhost:abc"],
+)
+def test_malformed_port_raises_config_error(
+    url: str, source: str, hermes_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if source == "env":
+        monkeypatch.setenv("KEMORY_URL", url)
+    else:
+        write_config(hermes_home, {"base_url": url})
+    with pytest.raises(ConfigError, match="https"):
+        load_config(str(hermes_home))
+
+
 @pytest.mark.parametrize(
     "url",
     [
