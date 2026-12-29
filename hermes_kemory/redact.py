@@ -60,23 +60,18 @@ _GITHUB_PAT = re.compile(r"github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}")
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
     text = _PRIVATE_KEY.sub(REDACTED, text)
-    # Every pattern reads the same text and overlapping matches are merged, so one pattern cannot
-    # cut a match short or hide it from another.
+    # These patterns all read the same text and overlapping matches share one [REDACTED], so one
+    # pattern cannot cut another's match short or hide it.
     spans = sorted(
         match.span()
         for pattern in (_CREDENTIAL, _SK_DASHED, _GITHUB_PAT)
         for match in pattern.finditer(text)
     )
-    merged: list[tuple[int, int]] = []
-    for start, end in spans:
-        if merged and start < merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
     pieces: list[str] = []
-    kept_from = 0
-    for start, end in merged:
-        pieces += (text[kept_from:start], REDACTED)
-        kept_from = end
-    pieces.append(text[kept_from:])
+    covered_to = 0
+    for start, end in spans:
+        if start >= covered_to:  # not an overlap; touching matches stay separate
+            pieces += (text[covered_to:start], REDACTED)
+        covered_to = max(covered_to, end)
+    pieces.append(text[covered_to:])
     return "".join(pieces)
