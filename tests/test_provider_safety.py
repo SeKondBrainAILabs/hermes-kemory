@@ -18,6 +18,7 @@ from hermes_kemory.provider import (
     RECALL_ONLY_PLATFORMS,
     KemoryMemoryProvider,
 )
+from hermes_kemory.tools import SUMMARIES_HEADER
 
 from .conftest import API_KEY, StartProvider
 from .fake_kemory import KEY_ORG_ID, FakeKemory
@@ -340,6 +341,15 @@ def test_context_fetch_that_raises_ends_the_wait_with_no_summaries(
 
 GARBAGE = b"\x00not json{"
 
+# What each tool makes of the wrong-shaped replies of _break_server("shapes"). Store and forget
+# do not check the reply's shape, so any 2xx JSON counts as success.
+SHAPES_RESULTS: dict[str, dict[str, Any]] = {
+    "kemory_search": {"results": [{"memory_id": "", "namespace": "", "content": "ok"}]},
+    "kemory_store": {"stored": True, "memory_id": None, "namespace": None},
+    "kemory_forget": {"forgotten": True, "memory_id": "m1"},
+    "kemory_context": {"context": f"{SUMMARIES_HEADER}\n- ok"},
+}
+
 
 def _break_server(server: FakeKemory, how: str) -> None:
     if how == "garbage":
@@ -352,12 +362,12 @@ def _break_server(server: FakeKemory, how: str) -> None:
         ):
             server.reply(method, path, 200, GARBAGE)
     elif how == "shapes":
-        server.reply("GET", CONTEXT, 200, {"namespaces": "nope"})
+        server.reply("GET", CONTEXT, 200, {"namespaces": [None, 5, "nope", {"summary": "ok"}]})
         server.reply(
             "POST", SEARCH, 200, {"items": [None, 5, {"content": ["x"]}, {"content": "ok"}]}
         )
         server.reply("POST", "/api/v1/memories", 200, [1, 2])
-        server.reply("DELETE", "/api/v1/memories/m1", 200, "text")
+        server.reply("DELETE", "/api/v1/memories/m1", 200, b'"text"')
     elif how == "html":
         for method, path in (
             ("GET", CONTEXT),
@@ -384,8 +394,9 @@ def test_no_public_method_raises_on_garbage_or_refused(
     assert isinstance(provider.prefetch("a question about tea"), str)
     for name, args in TOOL_CALLS:
         result = json.loads(provider.handle_tool_call(name, args))
-        assert isinstance(result, dict)
-        if how != "shapes":
+        if how == "shapes":
+            assert result == SHAPES_RESULTS[name]
+        else:
             assert "error" in result
     assert isinstance(provider.system_prompt_block(), str)
     assert isinstance(provider.get_tool_schemas(), list)
