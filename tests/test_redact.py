@@ -5,6 +5,8 @@ import pytest
 
 from hermes_kemory.redact import redact
 
+from .test_redact_json_keys import nested_json
+
 # Each sample is a full credential in the shape one alternative of the pattern matches.
 CREDENTIALS = [
     "Bearer abcdef12345678",
@@ -52,6 +54,97 @@ def test_redaction_is_case_insensitive() -> None:
     assert redact("akia" + "abcdefghijklmnop") == "[REDACTED]"
 
 
+VALUE = "examplevalue1234"
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        f'password := "{VALUE}"',
+        f'token := "{VALUE}"',
+        f'secret := []byte("{VALUE}")',
+    ],
+)
+def test_redacts_go_short_declarations(declaration: str) -> None:
+    redacted = redact(f"before {declaration} after")
+    assert VALUE not in redacted
+    assert "[REDACTED]" in redacted
+
+
+def test_redacts_value_nested_in_go_short_declaration() -> None:
+    redacted = redact(f'token := &oauth2.Token{{AccessToken: "{VALUE}"}}')
+    assert VALUE not in redacted
+    assert "[REDACTED]" in redacted
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [
+        (f'token:="{VALUE}"', '[REDACTED]"'),
+        (f'dbPassword := "{VALUE}"', 'db[REDACTED]"'),
+        (f"token := `{VALUE}`", "[REDACTED]"),
+        (f'secret := [32]byte([]byte("{VALUE}"))', '[REDACTED]"))'),
+        (f'secret := []rune("{VALUE}")', '[REDACTED]")'),
+        (f'secret := string("{VALUE}")', '[REDACTED]")'),
+        (f'secret := []byte(\n\t"{VALUE}")', '[REDACTED]")'),
+        # Six characters is the shortest value that goes.
+        ('password := "abc123"', '[REDACTED]"'),
+        ('password := "abc12"', 'password := "abc12"'),
+        # The name declared on the next line is not the value of the line above.
+        (f'token :=\npassword := "{VALUE}"', 'token :=\n[REDACTED]"'),
+    ],
+)
+def test_go_short_declaration_shapes(declaration: str, expected: str) -> None:
+    assert redact(declaration) == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        f'password := "{VALUE}"',
+        f'secret := []byte(\n\t"{VALUE}")',
+        f'token :=\n\tdbPassword := "{VALUE}"',
+    ],
+    ids=["plain", "conversion_over_two_lines", "name_on_next_line"],
+)
+def test_go_short_declarations_are_redacted_in_nested_json(code: str) -> None:
+    for text in nested_json(code):
+        redacted = redact(text)
+        assert VALUE not in redacted
+        assert "[REDACTED]" in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token := nil",
+        'token := ""',
+        "count := 123456",
+        "use `token :=`, then `x` here",
+        "Go declares the token with := and a value",
+    ],
+)
+def test_go_short_declarations_without_a_secret_are_kept(text: str) -> None:
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ("token :=" + " " * 40) * 2300,
+        "token := " + "[]byte(" * 15000,
+        ("token := []byte(" + "\\" * 31) * 2300,
+        ("token :=" + "\\n" * 250) * 230,
+        "token:=" * 16000,
+    ],
+    ids=["spaces", "conversions", "backslashes", "escaped_breaks", "repeated_names"],
+)
+def test_go_short_declaration_pattern_stays_fast(text: str) -> None:
+    start = time.monotonic()
+    redact(text)
+    assert time.monotonic() - start < 5
+
+
 def test_short_values_are_not_credentials() -> None:
     assert redact("password=short") == "password=short"
     assert redact("Bearer short") == "Bearer short"
@@ -79,6 +172,10 @@ def test_short_values_are_not_credentials() -> None:
         "Authorization: Token YOUR_TOKEN_HERE",
         "Authorization: token\nabcdef123456 is the build",
         "Authorization: Token abc12",
+        "multi-task-learning-pipeline-tuning",
+        "check the disk-space-monitoring-dashboard",
+        "github_pat_expiry_warning_threshold",
+        "sk-proj-short",
     ],
 )
 def test_keeps_ordinary_prose(prose: str) -> None:
@@ -274,3 +371,282 @@ def test_secret_inside_a_longer_names_value_is_redacted(outer: str, inner: str) 
 def test_adjacent_secrets_are_replaced_one_by_one() -> None:
     keys = "AKIA" + "ABCDEFGHIJKLMNOP" + "AKIA" + "0123456789ABCDEF"
     assert redact(keys) == "[REDACTED][REDACTED]"
+
+
+# The -u/--user cases below are the ones Kemory's Claude Code plugin tests its pattern with.
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("-u admin:", ""),
+        ("--user admin:", ""),
+        ("--user=admin:", ""),
+        ("-uadmin:", ""),
+        ("-u$USER:", ""),
+        ("-u${USER}:", ""),
+        ("-u:", ""),
+        ("-sSu admin:", ""),
+        ("-U proxy:", ""),
+        ("--proxy-user proxy:", ""),
+        ('-u "admin:', '"'),
+        ("--user='admin:", "'"),
+        ('-u "$USER":', ""),
+        ('-u "admin":', ""),
+        ("-u 'admin':", ""),
+        ("-u $USER:", ""),
+        ("-u :", ""),
+    ],
+)
+def test_user_flag_passwords_are_redacted(before: str, after: str) -> None:
+    # Exact output: only the password goes.
+    line = f"curl {before}S3cretPassw0rd{after} https://x.test"
+
+    assert redact(line) == f"curl {before}[REDACTED]{after} https://x.test"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (
+            'curl -u "admin:my pass S3cretPassw0rd" https://x.test',
+            'curl -u "admin:[REDACTED]" https://x.test',
+        ),
+        (
+            'curl -u admin:"my S3cretPassw0rd" https://x.test',
+            "curl -u admin:[REDACTED] https://x.test",
+        ),
+        (
+            'curl -u "admin":"S3cretPassw0rd" https://x.test',
+            'curl -u "admin":[REDACTED] https://x.test',
+        ),
+        (
+            "curl -u 'admin':'S3cretPassw0rd' https://x.test",
+            "curl -u 'admin':[REDACTED] https://x.test",
+        ),
+        ("$CURL -u admin:S3cretPassw0rd x.test", "$CURL -u admin:[REDACTED] x.test"),
+        (
+            '["curl", "-u", "admin:S3cretPassw0rd", "https://x.test"]',
+            '["curl", "-u", "admin:[REDACTED]", "https://x.test"]',
+        ),
+        (
+            "curl -u admin:a:b@c,d;S3cretPassw0rd https://x.test",
+            "curl -u admin:[REDACTED] https://x.test",
+        ),
+        (
+            "curl -u 'admin:$ecretS3cretPassw0rd' https://x.test",
+            "curl -u 'admin:[REDACTED]' https://x.test",
+        ),
+        (
+            "curl -u admin:S3cretPassw0rd password=hunter22x",
+            "curl -u admin:[REDACTED] [REDACTED]",
+        ),
+    ],
+)
+def test_quoted_and_escaped_user_flag_passwords_are_redacted(line: str, expected: str) -> None:
+    assert redact(line) == expected
+
+
+# Glued quotes and JSON-escaped text, where the backslashes are literal.
+@pytest.mark.parametrize(
+    "line",
+    [
+        'curl -u"admin:S3cretPassw0rd" x',
+        r"curl -u \"admin\":\"S3cretPassw0rd\" x",
+        "curl -u'$USER:S3cretPassw0rd' x",
+        r"-u \"admin:S3cretPassw0rd z\"",
+        r'{"cmd": "curl -u \"$USER\":S3cretPassw0rd x"}',
+        r"a\ncurl -u admin:S3cretPassw0rd x",
+        r'{"cmd": "curl -u admin:\"my S3cretPassw0rd\" x"}',
+        r'curl -u admin:"my\"x S3cretPassw0rd" x',
+    ],
+)
+def test_quoted_and_escaped_user_flag_passwords_leave_nothing_behind(line: str) -> None:
+    redacted = redact(line)
+
+    assert "S3cretPassw0rd" not in redacted
+    assert "[REDACTED]" in redacted
+
+
+def test_every_covered_user_flag_shape_is_redacted() -> None:
+    # Every flag with every user name and quoting, plain and JSON-encoded.
+    flags = ("-u ", "-u", "-U ", "-sSu ", "--user ", "--user=", "--proxy-user ")
+    users = ("admin", "a.b+c@corp.test", "$USER", "${USER}", "CORP\\admin", "")
+    commands = []
+    for flag in flags:
+        for user in users:
+            values = [f"{user}:S3cretPassw0rd"]
+            for q in ("'", '"'):
+                values += [
+                    f"{q}{user}{q}:S3cretPassw0rd",
+                    f"{user}:{q}my S3cretPassw0rd{q}",
+                    f"{q}{user}{q}:{q}my S3cretPassw0rd{q}",
+                    f"{q}{user}:my S3cretPassw0rd{q}",
+                ]
+            for value in values:
+                # Not covered: an empty quoted user name glued to the flag.
+                if flag == "-u" and not user and value[0] in "'\"":
+                    continue
+                commands.append(f"curl {flag}{value} x")
+    lines = []
+    for command in commands:
+        lines += [command, json.dumps({"cmd": command})]
+    for q in ("'", '"'):
+        for flag in ("-u", "-U", "--user", "--proxy-user"):
+            argv = f"[{q}curl{q}, {q}{flag}{q}, {q}admin:my S3cretPassw0rd{q}]"
+            lines += [argv, json.dumps(argv)]
+    assert len(lines) == 760
+
+    wrong = []
+    for line in lines:
+        redacted = redact(line)
+        if "S3cretPassw0rd" in redacted or redacted.count("[REDACTED]") != 1:
+            wrong.append((line, redacted))
+    assert wrong == []
+
+
+def test_user_flag_passwords_in_nested_json_are_redacted() -> None:
+    # Each further JSON level adds backslashes before the argument's own quotes: 31 of them at
+    # the fourth.
+    argv = ["curl", "-u", "admin:S3cretPassw0rd"]
+    lines = (
+        'curl -u "admin:S3cretPassw0rd" x',
+        'curl -u "admin":"S3cretPassw0rd" x',
+        'curl -u"admin:S3cretPassw0rd" x',
+        'curl --user="admin:my pass S3cretPassw0rd" x',
+        'curl -u admin:"my S3cretPassw0rd" x',
+        json.dumps(argv),
+        json.dumps(argv, indent=2),
+    )
+    for line in lines:
+        text = json.dumps({"m": line})
+        for depth in range(5):
+            redacted = redact("log: " + text)
+            assert "S3cretPassw0rd" not in redacted, (line, depth)
+            assert "[REDACTED]" in redacted, (line, depth)
+            text = json.dumps({"msg": text})
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'curl -u "$USER:$PASS" x',
+        'curl -u "$USER":"$PASS" x',
+        'docker run --user "1000:1000" img',
+        'curl -u "admin" https://x.test:8443',
+    ],
+)
+def test_user_flag_references_in_nested_json_are_kept(line: str) -> None:
+    text = json.dumps({"m": line})
+    for _ in range(5):
+        assert redact("log: " + text) == "log: " + text
+        text = json.dumps({"msg": text})
+
+
+# No password: a bare or empty user, a uid:gid pair, a URL, a variable or placeholder, and text
+# that only names the flag.
+@pytest.mark.parametrize(
+    "line",
+    [
+        "curl -u admin https://ci.example.test:8443/api",
+        "curl -u admin: https://x.test",
+        "curl -u: x",
+        "sudo -u postgres psql",
+        "git push -u origin HEAD:main",
+        "systemctl --user status: ok",
+        "curl -u '' https://x.test:8443/a",
+        'curl -u "admin":"" https://x.test',
+        "docker run -u 1000:1000 img",
+        "docker run -u1000:1000 img",
+        'docker run --user "1000:1000" img',
+        'docker run --user "$(id -u):$(id -g)" img',
+        'docker run -u "$(id -u)":"$(id -g)" img',
+        "docker run -u $(id -u):$(id -g) img",
+        "docker run -u$(id -u):$(id -g) img",
+        "curl -u $USER:$PASS https://x.test",
+        "curl -u$USER:$PASS x",
+        'curl -u "${USER}:${PASS}" https://x.test',
+        'curl -u "$USER":"$PASS" https://x.test',
+        'curl -u "$USER:$PASS" https://x.test',
+        "curl -u <user>:<password> https://x.test",
+        'sqlmap -u "http://site.test/?id=1"',
+        "ffuf -u https://site.test:8443/FUZZ",
+        "pip install --user git+https://github.com/x/y",
+        'the "-u" option: it sets the user',
+        "'-u' means: unbuffered output",
+        "-u: the user name",
+        "use -u/--user: name and password",
+        '{"--user": "admin", "x": "y"}',
+        '["curl","-u","admin","https://x.test:8443"]',
+        'p.add_argument("--user")  # note: required',
+        'p.add_argument("-u", "--user", help="login: name")',
+    ],
+)
+def test_user_flag_without_a_password_is_kept(line: str) -> None:
+    assert redact(line) == line
+
+
+MODERN_KEYS = [
+    "sk-" + "proj-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z",
+    "sk-" + "ant-" + "api03-" + "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z_AbCdEf-GhIjKl",
+    "github_" + "pat_" + "11ABCDEFG0" + "a" * 12 + "_" + "B" * 59,
+]
+MODERN_KEY_IDS = ["openai-project", "anthropic", "github-fine-grained-pat"]
+
+
+@pytest.mark.parametrize("key", MODERN_KEYS, ids=MODERN_KEY_IDS)
+def test_redacts_modern_key_shapes(key: str) -> None:
+    assert redact(f"before {key} after") == "before [REDACTED] after"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "sk-" + "svcacct-" + "Zz9_" * 10,
+        "sk-" + "A1b2" * 5 + "-tail_" + "B" * 8,
+        "sk-" + "proj-" + "Q7x" * 5 + "sk-" + "A" * 16 + "_" + "TAIL" * 3,
+    ],
+    ids=["other-prefix", "dash-after-long-run", "long-run-in-the-middle"],
+)
+def test_redacts_whole_sk_key_with_dashes_anywhere(key: str) -> None:
+    assert redact(f"before {key} after") == "before [REDACTED] after"
+
+
+@pytest.mark.parametrize("key", MODERN_KEYS, ids=MODERN_KEY_IDS)
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [
+        (r"\n", ""),
+        ("q=key%3D", "&x=1"),
+        (r"\u003c", ">"),
+        ("是", ""),
+        ("(", ")."),
+        ('"', '",'),
+    ],
+    ids=["escaped-newline", "percent-encoded", "unicode-escape", "cjk", "parentheses", "quotes"],
+)
+def test_redacts_modern_keys_next_to_escapes_and_punctuation(
+    prefix: str, suffix: str, key: str
+) -> None:
+    assert redact(prefix + key + suffix) == prefix + "[REDACTED]" + suffix
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("sk-prod-db-password: hunter2hunter2", "hunter2hunter2"),
+        ("export SK-STAGING-API_TOKEN=abcdef123456", "abcdef123456"),
+        (
+            "sk-"
+            + "build-cache-key-"
+            + "eyJhbGciOiJIUzI1NiJ9."
+            + "eyJzdWIiOiIxMjM0In0."
+            + "SIG" * 4,
+            "SIG" * 4,
+        ),
+        (MODERN_KEYS[2] + "password=hunter2hunter2", "hunter2hunter2"),
+    ],
+    ids=["password-label", "token-label", "jwt", "password-after-github-pat"],
+)
+def test_key_shaped_name_does_not_hide_the_secret_after_it(text: str, secret: str) -> None:
+    assert secret not in redact(text)
