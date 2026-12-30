@@ -115,11 +115,12 @@ def test_me_orgs_called_once_per_client(fake_kemory: FakeKemory) -> None:
         except BaseException as exc:
             errors.append(exc)
 
-    workers = [threading.Thread(target=call) for _ in range(6)]
+    workers = [threading.Thread(target=call, daemon=True) for _ in range(6)]
     for worker in workers:
         worker.start()
     for worker in workers:
-        worker.join()
+        worker.join(timeout=5)
+    assert not any(worker.is_alive() for worker in workers)
 
     assert errors == []
     assert fake_kemory.paths().count(ME_ORGS) == 1
@@ -513,6 +514,110 @@ def test_api_key_never_logged_or_in_errors(
         assert API_KEY not in repr(record.args)
         assert record.exc_text is None or API_KEY not in record.exc_text
     assert all(API_KEY not in message for message in messages)
+
+
+@pytest.mark.parametrize(
+    "target_hosts",
+    [
+        pytest.param([f"eu.kemory.example/?key={API_KEY}"], id="list"),
+        pytest.param({"api": API_KEY}, id="object"),
+    ],
+)
+def test_residency_target_hosts_echoing_the_key_are_scrubbed(
+    fake_kemory: FakeKemory, caplog: pytest.LogCaptureFixture, target_hosts: Any
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    detail = {"code": "ORG_WRONG_RESIDENCY_CELL", "target_hosts": target_hosts}
+    fake_kemory.reply("POST", SEARCH, 403, {"detail": detail})
+    client = KemoryClient(KemoryConfig(api_key=API_KEY, base_url=fake_kemory.url, org_pin=None))
+
+    with pytest.raises(KemoryInert) as exc_info:
+        client.request("POST", SEARCH, body={"query": "q"}, deadline=5)
+
+    assert exc_info.value.kind == "wrong_region"
+    assert API_KEY not in str(exc_info.value)
+    assert API_KEY not in (client.inert_reason or "")
+    assert API_KEY not in (client.last_error or "")
+    assert all(API_KEY not in record.getMessage() for record in caplog.records)
+
+
+def test_org_id_echoing_the_key_is_scrubbed_from_the_mismatch_message(
+    fake_kemory: FakeKemory, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    fake_kemory.reply("GET", ME_ORGS, 200, [{"org_id": f"org-{API_KEY}", "active": True}])
+    config = KemoryConfig(api_key=API_KEY, base_url=fake_kemory.url, org_pin="org-pinned")
+    client = KemoryClient(config)
+
+    with pytest.raises(KemoryInert) as exc_info:
+        client.request("POST", SEARCH, body={"query": "q"}, deadline=5)
+
+    assert exc_info.value.kind == "org_mismatch"
+    assert API_KEY not in str(exc_info.value)
+    assert all(API_KEY not in record.getMessage() for record in caplog.records)
+
+
+def test_org_id_containing_the_key_is_sent_unchanged_in_the_header(
+    fake_kemory: FakeKemory,
+) -> None:
+    fake_kemory.reply("GET", ME_ORGS, 200, [{"org_id": f"org-{API_KEY}", "active": True}])
+    search(make_client(fake_kemory.url))
+    assert fake_kemory.requests[-1].headers["X-Organization-ID"] == f"org-{API_KEY}"
+
+
+def test_org_pin_set_to_the_key_is_scrubbed_from_the_mismatch_message(
+    fake_kemory: FakeKemory,
+) -> None:
+    client = make_client(fake_kemory.url, org_pin=API_KEY)
+    with pytest.raises(KemoryInert) as exc_info:
+        search(client)
+    assert exc_info.value.kind == "org_mismatch"
+    assert API_KEY not in str(exc_info.value)
+    assert KEY_ORG_ID in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        pytest.param('kmk"SECRET0123', id="quote"),
+        pytest.param("kmk\\SECRET0123", id="backslash"),
+        pytest.param("kmk\u00e9SECRET0123", id="non-ascii"),
+    ],
+)
+def test_key_with_characters_json_escapes_is_scrubbed(fake_kemory: FakeKemory, key: str) -> None:
+    detail = {"code": "ORG_WRONG_RESIDENCY_CELL", "target_hosts": [key]}
+    fake_kemory.reply("POST", SEARCH, 403, {"detail": detail})
+    client = KemoryClient(KemoryConfig(api_key=key, base_url=fake_kemory.url, org_pin=None))
+    with pytest.raises(KemoryInert) as exc_info:
+        search(client)
+    assert "SECRET0123" not in str(exc_info.value)
+
+
+def test_key_with_a_line_break_is_scrubbed_from_the_header_error(
+    fake_kemory: FakeKemory, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    key = "kmk_live_SECRET\n0123456789"
+    client = KemoryClient(KemoryConfig(api_key=key, base_url=fake_kemory.url, org_pin=None))
+    with pytest.raises(KemoryError) as exc_info:
+        search(client)
+    assert "Invalid header value" in str(exc_info.value)
+    assert "kmk_live_SECRET" not in str(exc_info.value)
+    assert all("kmk_live_SECRET" not in record.getMessage() for record in caplog.records)
+
+
+def test_key_with_a_line_break_in_the_url_is_scrubbed_from_the_url_error(
+    fake_kemory: FakeKemory, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    key = "kmk\u00e9SECRET\n0123"
+    config = KemoryConfig(api_key=key, base_url=f"{fake_kemory.url}/{key}", org_pin=None)
+    client = KemoryClient(config)
+    with pytest.raises(KemoryError) as exc_info:
+        search(client)
+    assert "control characters" in str(exc_info.value)
+    assert "SECRET" not in str(exc_info.value)
+    assert all("SECRET" not in record.getMessage() for record in caplog.records)
 
 
 def test_each_error_kind_warns_once(

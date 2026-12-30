@@ -12,6 +12,9 @@ _KEY_WORD = (
 # The closing quote of a quoted key word, and the value after the assignment sign.
 _KEY_QUOTE = r"(?:\\*[\"'])?"
 _VALUE = r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
+# What follows a key name: the assignment sign, then the value.
+_SEPARATOR = _KEY_QUOTE + r"\s*[:=]>?\s*"
+_ASSIGNED = _SEPARATOR + _VALUE
 
 # ASCII-only \w and \s keep the pattern close to the one used by Kemory's other agent hooks. This
 # version also accepts a quoted, optionally backslash-escaped key word ("api_key": "...",
@@ -21,7 +24,7 @@ _VALUE = r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
 # password is worse.
 _CREDENTIAL = re.compile(
     r"(bearer\s+[\w\-\.]{8,}"
-    r"|" + _KEY_WORD + _KEY_QUOTE + r"\s*[:=]>?\s*" + _VALUE + r"|sk-[A-Za-z0-9]{16,}"
+    r"|" + _KEY_WORD + _ASSIGNED + r"|sk-[A-Za-z0-9]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
@@ -30,14 +33,82 @@ _CREDENTIAL = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 
+# Longer names, where the separator does not directly follow a word of _KEY_WORD. The two patterns
+# below use the same name list as Kemory's Claude Code plugin. They are not branches of
+# _CREDENTIAL: a branch would win the leftmost match and could take a following name as its value,
+# leaving that name's secret in clear. Names ending in a kind of key, in any case
+# (AWS_SECRET_ACCESS_KEY, privateKey):
+_KEY_NAME = re.compile(
+    r"(?:secret[a-z0-9_-]{0,24}?key|private[_-]?key|access[_-]?key|account[_-]?key)" + _ASSIGNED,
+    re.IGNORECASE | re.ASCII,
+)
+
+# A key word with a suffix (DB_PASSWORD_PROD, SECRET_KEY_BASE). Case-sensitive on purpose, so that
+# lower-case settings such as token_count stay. A TOKEN name with a digits-only value is a count or
+# a limit (TOKEN_COUNT=123456) and stays too.
+_SUFFIX = r"(?:[0-9]{1,4}(?:_[A-Z0-9]{1,16}){0,6}|(?:_[A-Z0-9]{1,16}){1,6})"
+_SUFFIXED_NAME = re.compile(
+    r"(?:(?:API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|ACCOUNT_?KEY|SECRET|PASSWORD|PASSWD|PWD)"
+    + _SUFFIX
+    + r"|TOKEN"
+    + _SUFFIX
+    + r"(?!"
+    + _SEPARATOR
+    + _KEY_QUOTE
+    + r"[0-9]{1,64}(?![^\s\"',;}\\])))"
+    + _ASSIGNED,
+    re.ASCII,
+)
+
 # In nested JSON a line break is written as backslashes and a letter, which the \s* above does not
 # cross. This is a second pattern, not a wider _CREDENTIAL: crossing breaks there would make
 # `token =\n password = <value>` take "password" as the value of "token" and leave the real one.
 # A line break has 1, 2, 4, 8 and 16 backslashes at JSON levels 1 to 5, hence the cap of 32; the cap
 # on the whole run keeps long inputs fast.
 _BREAK = r"(?:\s|\\{1,32}[nrt]){0,256}"
+_NESTED_SEPARATOR = _KEY_QUOTE + _BREAK + r"[:=]>?" + _BREAK
 _NESTED_ASSIGNMENT = re.compile(
-    _KEY_WORD + _KEY_QUOTE + _BREAK + r"[:=]>?" + _BREAK + _VALUE,
+    _KEY_WORD + _NESTED_SEPARATOR + _VALUE,
+    re.IGNORECASE | re.ASCII,
+)
+
+# _VALUE stops at the first space, so a quoted value is also taken whole, up to its closing quote,
+# which stays in the text. The value is only looked ahead at: a match that consumed it would hide a
+# later key word, as in `read -p "Password: " pw; SECRET="..."`, where the label's closing quote
+# reads as an opening one. So after a quoted label such as print("token: ") the text up to the next
+# such quote on that line is redacted too, because a missed password is worse.
+# The value is compared with the opening quote at every character, so both are capped to keep long
+# inputs fast. A quote has 1, 3, 7 and 15 backslashes at JSON levels 1 to 4, hence the cap of 16.
+_QUOTED_VALUE = re.compile(
+    _KEY_WORD + _NESTED_SEPARATOR + r"(?=(?P<open>\\{0,16}[\"'])(?P<value>"
+    # A plain quote: \" and the other kind of quote are part of the value.
+    r"(?<!\\[\"'])(?:(?!(?P=open))[^\\\n]|\\[^\n]){6,4096}"
+    # An escaped quote, as in JSON inside a string.
+    r"|(?:(?!(?<!\\)(?P=open))[^\n]){6,4096}(?<!\\)"
+    # Otherwise up to the first such quote.
+    r"|(?:(?!(?P=open))[^\n]){6,4096}"
+    r")(?P=open))",
+    re.IGNORECASE | re.ASCII,
+)
+
+# Go's short declaration, password := "...". The value may sit inside a []byte(...), [N]byte(...),
+# []rune(...) or string(...) conversion, two deep. It is its own pattern because ':=' in the shared
+# separator leaks a value nested in the declared one: token := &oauth2.Token{AccessToken: "..."}
+# would match from 'token' and end after 'AccessToken:'. The lookahead keeps a declared name on the
+# next line from being taken as the value. The '+' after the second _BREAK makes it possessive, so
+# an escaped line break is not given back and the lookahead holds in nested JSON.
+_GO_CONVERSION = r"(?:(?:(?:\[[0-9]{0,8}\](?:byte|rune)|string)\(" + _BREAK + r"){1,2})?"
+_GO_DECLARATION = re.compile(
+    _KEY_WORD
+    + _KEY_QUOTE
+    + _BREAK
+    + r":="
+    + _BREAK
+    + r"+(?!\w{1,64}"
+    + _BREAK
+    + r":=)"
+    + _GO_CONVERSION
+    + _VALUE,
     re.IGNORECASE | re.ASCII,
 )
 
@@ -96,6 +167,88 @@ AUTH_TOKEN = re.compile(
     r'([^\s"\'\\,;$<{][^\s"\'\\,;]{5,})'
 )
 
+# Keys with '-' or '_' inside (sk-proj-, sk-ant-, sk-svcacct-) and GitHub fine-grained tokens. They
+# are not branches of _CREDENTIAL: the leftmost match wins, so in `sk-prod-db-password: <value>` the
+# key shape would take the name and leave the value.
+# The word boundary leaves names such as task- and disk- alone; the lookbehinds add back a key that
+# directly follows an escaped newline, a \uXXXX escape or a percent escape. ASCII-only, so that a
+# key directly after CJK text still has a boundary before it.
+# Two limits: an `sk-` key with a dash that is glued to a letter, digit or underscore stays (except
+# after those escapes), and an ordinary dashed name with 16 or more characters after `sk-`, such as
+# sk-learn-compatible-estimator, is redacted.
+_SK_DASHED = re.compile(
+    r"(?:\b|" + _AFTER_ESCAPE + r")sk-[A-Za-z0-9_-]{16,}", re.IGNORECASE | re.ASCII
+)
+_GITHUB_PAT = re.compile(r"github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}")
+
+
+# Whitespace in JSON nested inside JSON strings, where a line break or tab shows as \n, \r or
+# \t behind one or more backslashes.
+_DEEP_SPACE = r"(?:\s|\\{1,32}[nrt])"
+
+# The password in a user:password argument of -u, -U, --user or --proxy-user
+# (curl and the like), on any command: aliases, $CURL and prose leak it too.
+# The flag ends a short cluster (-sSu), takes spaces, '=' or list commas before
+# the value, or has it glued on (-uadmin:pw). Only the password is redacted:
+# redact() takes the one group that matched, chosen by how the value is quoted
+# (JSON-escaped quote, double, single, or none before the user name). A quote
+# glued to the flag must be followed by a user name character, or the closing
+# quote of "-u" would read as an opening one and take the prose after it.
+# Left alone: uid:gid numbers, and in place of the password a '//' (URL) or a
+# reference ($(...), ${...}, a whole $UPPER_CASE, <name>, {name}). It is its
+# own pattern, not a branch of _CREDENTIAL: a branch there would win the leftmost
+# match and leak a later secret. The flags are case-sensitive, and every
+# quantifier is bounded: redact() runs on raw prompts in prefetch.
+#
+# DEEP_USER_FLAG is the same pattern for JSON nested in JSON (see _DEEP_SPACE):
+# up to 32 backslashes before the argument's quotes, and escaped line breaks in
+# a list. redact() takes the union, so USER_FLAG's matches stay as they are.
+#
+# Any command's -u counts, so the text after the first ':' also goes from
+# harmless values such as docker's -u node:node or rsync -avu host:/path.
+# Best-effort, these still pass: a key as the user name with an empty password,
+# an all-digit pair, a password shaped like one of the references above or
+# starting with '//', unusual quoting or backslash escapes, other joins (a
+# line break, a space after '='), a value glued to a cluster, more than 8
+# letters before the u, a user name over 256 characters and the part of a
+# password past 4096.
+_ARG_END = r'(?![^\s"\'`\\])'
+
+
+# esc: the backslashes an escaped double quote must have; opt: the ones a quote
+# may have; gap: the space after a comma in an argument list.
+def _user_flag(esc: str, opt: str, gap: str) -> re.Pattern[str]:
+    not_ref = (
+        r"(?!//|" + opt + r'["\']?(?:\$[({]'
+        r"|(?:\$[A-Z_][A-Z0-9_]{0,63}|<[^<>\s]{1,64}>|\{[^{}\s]{1,64}\})" + _ARG_END + r"))"
+    )
+    return re.compile(
+        # The flag, not the tail of a longer word; it may follow a literal \n.
+        r"(?:(?<![\w-])|(?<=\\[nrt]))"
+        r"(?:(?:-[A-Za-z0-9]{0,8}[uU]|--(?:proxy-)?user)"
+        r"(?:[ \t]{1,16}|=|" + opt + r'["\'][ \t]{0,16},' + gap + r"(?=" + opt + r'["\'])'
+        r"|(?=" + opt + r'["\'][\w$.@%+-]))'
+        r"|-[uU](?=[A-Za-z0-9$:]))"
+        r"(?!" + opt + r'["\']?[0-9]{1,10}:[0-9]{1,10}' + _ARG_END + r")"
+        # user:password inside one pair of quotes.
+        r"(?:" + esc + r'"[^":\n]{0,256}:' + not_ref + r'([^"\n]{1,4096})'
+        r'|"[^":\n]{0,256}:' + not_ref + r'((?:\\.|[^"\\\n]){1,4096})'
+        r"|\\?'[^':\n]{0,256}:" + not_ref + r"([^'\n]{1,4096})"
+        # No quote around the pair; the user name, the password or both may have
+        # their own. The \"...\" form comes before \\. here, or \\. takes the
+        # opening \" and a JSON-escaped quoted password loses only its first
+        # word. The password's own \" keeps one backslash at any depth: \\.
+        # takes the others in pairs.
+        r"|(?:" + esc + r'"[^":\n]{0,256}' + esc + r'"'
+        r'|"[^":\n]{0,256}"|\'[^\':\n]{0,256}\')?'
+        r'[^\s:"\'`]{0,256}:' + not_ref + r'((?:\\"[^"\n]{1,4096}\\"|"(?:\\.|[^"\\\n]){1,4096}"'
+        r'|\'[^\'\n]{1,4096}\'|\\.|[^\s"\'`\\]){1,4096}))'
+    )
+
+
+USER_FLAG = _user_flag(r"\\", r"\\?", r"\s{0,16}")
+DEEP_USER_FLAG = _user_flag(r"\\{1,32}", r"\\{0,32}", _DEEP_SPACE + r"{0,16}")
+
 
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
@@ -104,8 +257,19 @@ def redact(text: str) -> str:
     # .sub() passes would let one pattern's edit hide a match from the next.
     spans = sorted(
         [m.span() for m in _CREDENTIAL.finditer(text)]
+        + [m.span() for m in _KEY_NAME.finditer(text)]
+        + [m.span() for m in _SUFFIXED_NAME.finditer(text)]
         + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
+        + [(m.start(), m.end("value")) for m in _QUOTED_VALUE.finditer(text)]
+        + [m.span() for m in _GO_DECLARATION.finditer(text)]
+        + [m.span() for m in _SK_DASHED.finditer(text)]
+        + [m.span() for m in _GITHUB_PAT.finditer(text)]
         + [m.span(1) for m in AUTH_TOKEN.finditer(text)]
+        + [
+            m.span(m.lastindex or 0)
+            for pattern in (USER_FLAG, DEEP_USER_FLAG)
+            for m in pattern.finditer(text)
+        ]
     )
     parts: list[str] = []
     pos = 0  # end of the last merged span
