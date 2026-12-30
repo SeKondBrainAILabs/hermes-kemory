@@ -5,6 +5,8 @@ import pytest
 
 from hermes_kemory.redact import redact
 
+from .test_redact_json_keys import nested_json
+
 # Each sample is a full credential in the shape one alternative of the pattern matches.
 CREDENTIALS = [
     "Bearer abcdef12345678",
@@ -50,6 +52,97 @@ def test_redaction_is_case_insensitive() -> None:
     assert redact("BEARER ABCDEF12345678") == "[REDACTED]"
     assert redact("API_KEY=ABCDEF123456") == "[REDACTED]"
     assert redact("akia" + "abcdefghijklmnop") == "[REDACTED]"
+
+
+VALUE = "examplevalue1234"
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        f'password := "{VALUE}"',
+        f'token := "{VALUE}"',
+        f'secret := []byte("{VALUE}")',
+    ],
+)
+def test_redacts_go_short_declarations(declaration: str) -> None:
+    redacted = redact(f"before {declaration} after")
+    assert VALUE not in redacted
+    assert "[REDACTED]" in redacted
+
+
+def test_redacts_value_nested_in_go_short_declaration() -> None:
+    redacted = redact(f'token := &oauth2.Token{{AccessToken: "{VALUE}"}}')
+    assert VALUE not in redacted
+    assert "[REDACTED]" in redacted
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [
+        (f'token:="{VALUE}"', '[REDACTED]"'),
+        (f'dbPassword := "{VALUE}"', 'db[REDACTED]"'),
+        (f"token := `{VALUE}`", "[REDACTED]"),
+        (f'secret := [32]byte([]byte("{VALUE}"))', '[REDACTED]"))'),
+        (f'secret := []rune("{VALUE}")', '[REDACTED]")'),
+        (f'secret := string("{VALUE}")', '[REDACTED]")'),
+        (f'secret := []byte(\n\t"{VALUE}")', '[REDACTED]")'),
+        # Six characters is the shortest value that goes.
+        ('password := "abc123"', '[REDACTED]"'),
+        ('password := "abc12"', 'password := "abc12"'),
+        # The name declared on the next line is not the value of the line above.
+        (f'token :=\npassword := "{VALUE}"', 'token :=\n[REDACTED]"'),
+    ],
+)
+def test_go_short_declaration_shapes(declaration: str, expected: str) -> None:
+    assert redact(declaration) == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        f'password := "{VALUE}"',
+        f'secret := []byte(\n\t"{VALUE}")',
+        f'token :=\n\tdbPassword := "{VALUE}"',
+    ],
+    ids=["plain", "conversion_over_two_lines", "name_on_next_line"],
+)
+def test_go_short_declarations_are_redacted_in_nested_json(code: str) -> None:
+    for text in nested_json(code):
+        redacted = redact(text)
+        assert VALUE not in redacted
+        assert "[REDACTED]" in redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token := nil",
+        'token := ""',
+        "count := 123456",
+        "use `token :=`, then `x` here",
+        "Go declares the token with := and a value",
+    ],
+)
+def test_go_short_declarations_without_a_secret_are_kept(text: str) -> None:
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ("token :=" + " " * 40) * 2300,
+        "token := " + "[]byte(" * 15000,
+        ("token := []byte(" + "\\" * 31) * 2300,
+        ("token :=" + "\\n" * 250) * 230,
+        "token:=" * 16000,
+    ],
+    ids=["spaces", "conversions", "backslashes", "escaped_breaks", "repeated_names"],
+)
+def test_go_short_declaration_pattern_stays_fast(text: str) -> None:
+    start = time.monotonic()
+    redact(text)
+    assert time.monotonic() - start < 5
 
 
 def test_short_values_are_not_credentials() -> None:
