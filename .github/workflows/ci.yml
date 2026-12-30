@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: check (Hermes ${{ matrix.hermes }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The default pin of scripts/fetch-hermes.sh, which uv.lock is resolved against.
+          - hermes: default
+            sha: ""
+            sync: --locked
+          # The oldest supported release. Its dependencies differ, so uv re-locks here.
+          - hermes: v0.22.0
+            sha: e06df9c2eae6901f4c88f464e0ae6e753c0428b8
+            sync: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: scripts/fetch-hermes.sh ${{ matrix.sha }}
+      - run: uv sync ${{ matrix.sync }}
+      - run: make check
