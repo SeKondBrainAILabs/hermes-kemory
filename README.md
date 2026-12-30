@@ -158,9 +158,11 @@ conversation history.
 - Secrets are replaced with `[REDACTED]`. This is a pattern match on common credential shapes:
   bearer tokens, `key=value` secrets (`api_key`, `token`, `secret`, `password` and similar, also
   when the key is quoted, as in JSON or Python dicts: `"api_key": "..."`, or assigned with Go's
-  `:=`), the value of an `Authorization: Token` header, `sk-` keys, GitHub, AWS and Slack tokens,
-  JWTs and whole private key blocks. It is pattern-based and will not catch every secret, so do not
-  type secrets you cannot afford to have stored.
+  `:=`), longer names such as `AWS_SECRET_ACCESS_KEY` and `DB_PASSWORD_PROD`, the value of an
+  `Authorization: Token` header, `sk-` keys, GitHub, AWS and Slack tokens, JWTs and whole private
+  key blocks. Other forms of a name can be missed, for example `db_password_prod` or
+  `ENCRYPTION_KEY`. It is pattern-based and will not catch every secret, so do not type secrets you
+  cannot afford to have stored.
 - The password in a `-u user:password` argument (also `-U`, `--user` and `--proxy-user`) is
   redacted too. Any command's `-u` counts, so the text after the colon in another command's value,
   such as docker's `-u node:node`, goes as well.

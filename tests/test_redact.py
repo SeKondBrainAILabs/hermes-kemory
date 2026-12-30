@@ -287,6 +287,92 @@ def test_authorization_token_pattern_stays_fast(text: str) -> None:
     assert time.monotonic() - start < 5
 
 
+SECRET = "abcdef123456"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"AWS_SECRET_ACCESS_KEY={SECRET}",
+        f"secret_key={SECRET}",
+        f'{{"secret_key": "{SECRET}"}}',
+    ],
+)
+def test_credential_key_with_suffix_is_redacted(text: str) -> None:
+    assert SECRET not in redact(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"AWS_SECRET_ACCESS_KEY={SECRET}", "AWS_[REDACTED]"),
+        (f"secret_key={SECRET}", "[REDACTED]"),
+        (f'{{"secret_key": "{SECRET}"}}', '{"[REDACTED]"}'),
+    ],
+)
+def test_longer_name_and_its_value_become_one_placeholder(text: str, expected: str) -> None:
+    assert redact(text) == expected
+
+
+def test_pasted_env_file_keeps_everything_but_the_secrets() -> None:
+    env = (
+        "AWS_REGION=eu-central-1\n"
+        f"AWS_SECRET_ACCESS_KEY={SECRET}\n"
+        "DB_PASSWORD_PROD=12345678\n"
+        "TOKEN_COUNT=123456\n"
+        "DEBUG=true"
+    )
+    assert redact(env) == (
+        "AWS_REGION=eu-central-1\nAWS_[REDACTED]\nDB_[REDACTED]\nTOKEN_COUNT=123456\nDEBUG=true"
+    )
+
+
+@pytest.mark.parametrize("text", ['{outer}: "{inner}: {value}"', "{outer}:\n{inner}: {value}"])
+@pytest.mark.parametrize(
+    ("outer", "inner"),
+    [
+        ("password", "secret_key"),
+        ("password", "DB_PASSWORD_PROD"),
+        ("secret_key", "DB_PASSWORD_PROD"),
+        ("DB_PASSWORD_PROD", "secret_key"),
+    ],
+)
+def test_longer_name_inside_another_patterns_value_is_redacted(
+    outer: str, inner: str, text: str
+) -> None:
+    assert SECRET not in redact(text.format(outer=outer, inner=inner, value=SECRET))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "TOKEN_COUNT=123456",
+        'TOKEN_LIMIT: "123456"',
+        "MAX_TOKENS=4096000",
+        "token_count: 123456",
+        "primary_key: customer_id",
+        "public_key=abcdef123456",
+        "secret_key=short",
+        "the secret key is stored in vault",
+    ],
+)
+def test_keeps_counts_other_keys_and_prose(text: str) -> None:
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("inner", ["password", "token", "api_key", "secret"])
+@pytest.mark.parametrize(
+    "outer", ["secret_key", "access_key", "SECRET_KEY_BASE", "DB_PASSWORD_PROD"]
+)
+def test_secret_inside_a_longer_names_value_is_redacted(outer: str, inner: str) -> None:
+    assert SECRET not in redact(f'{outer}: "{inner}: {SECRET}"')
+
+
+def test_adjacent_secrets_are_replaced_one_by_one() -> None:
+    keys = "AKIA" + "ABCDEFGHIJKLMNOP" + "AKIA" + "0123456789ABCDEF"
+    assert redact(keys) == "[REDACTED][REDACTED]"
+
+
 # The -u/--user cases below are the ones Kemory's Claude Code plugin tests its pattern with.
 
 

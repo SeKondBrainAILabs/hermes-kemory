@@ -61,6 +61,43 @@ def test_every_key_word_in_every_quoted_shape_is_redacted(key: str, shape: str) 
     assert VALUE not in redact(text)
 
 
+# Names where the key word is only part of the name: a longer "... key" name in any case, or an
+# upper-case key word with a suffix.
+LONGER_NAMES = [
+    "secret_key",
+    "secret-key",
+    "secretKey",
+    "SECRET_KEY",
+    "aws_secret_access_key",
+    "AWS_SECRET_ACCESS_KEY",
+    "JWT_SECRET_SIGNING_KEY",
+    "private_key",
+    "privateKey",
+    "PRIVATE_KEY",
+    "access_key",
+    "accessKey",
+    "account_key",
+    "AccountKey",
+    "SECRET_KEY_BASE",
+    "GITHUB_TOKEN_RO",
+    "ACCESS_TOKEN_V2",
+    "DB_PASSWORD_PROD",
+    "PASSWORD2",
+    "API_KEY_PROD",
+    "AWS_ACCESS_KEY_ID",
+]
+
+ALL_SHAPES = SHAPES | {"env": "K=V", "yaml": "K: V", "fat-arrow": "K => V"}
+
+
+@pytest.mark.parametrize("shape", ALL_SHAPES.values(), ids=ALL_SHAPES.keys())
+@pytest.mark.parametrize("name", LONGER_NAMES)
+def test_every_longer_name_in_every_shape_is_redacted(name: str, shape: str) -> None:
+    # The value goes in first: PRIVATE_KEY holds a V, which would otherwise be replaced too.
+    text = shape.replace("V", VALUE).replace("K", name)
+    assert VALUE not in redact(text)
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [

@@ -12,6 +12,9 @@ _KEY_WORD = (
 # The closing quote of a quoted key word, and the value after the assignment sign.
 _KEY_QUOTE = r"(?:\\*[\"'])?"
 _VALUE = r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
+# What follows a key name: the assignment sign, then the value.
+_SEPARATOR = _KEY_QUOTE + r"\s*[:=]>?\s*"
+_ASSIGNED = _SEPARATOR + _VALUE
 
 # ASCII-only \w and \s keep the pattern close to the one used by Kemory's other agent hooks. This
 # version also accepts a quoted, optionally backslash-escaped key word ("api_key": "...",
@@ -21,13 +24,40 @@ _VALUE = r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
 # password is worse.
 _CREDENTIAL = re.compile(
     r"(bearer\s+[\w\-\.]{8,}"
-    r"|" + _KEY_WORD + _KEY_QUOTE + r"\s*[:=]>?\s*" + _VALUE + r"|sk-[A-Za-z0-9]{16,}"
+    r"|" + _KEY_WORD + _ASSIGNED + r"|sk-[A-Za-z0-9]{16,}"
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|AKIA[0-9A-Z]{16}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|-----BEGIN[^-]+PRIVATE KEY-----)",
     re.IGNORECASE | re.ASCII,
+)
+
+# Longer names, where the separator does not directly follow a word of _KEY_WORD. The two patterns
+# below use the same name list as Kemory's Claude Code plugin. They are not branches of
+# _CREDENTIAL: a branch would win the leftmost match and could take a following name as its value,
+# leaving that name's secret in clear. Names ending in a kind of key, in any case
+# (AWS_SECRET_ACCESS_KEY, privateKey):
+_KEY_NAME = re.compile(
+    r"(?:secret[a-z0-9_-]{0,24}?key|private[_-]?key|access[_-]?key|account[_-]?key)" + _ASSIGNED,
+    re.IGNORECASE | re.ASCII,
+)
+
+# A key word with a suffix (DB_PASSWORD_PROD, SECRET_KEY_BASE). Case-sensitive on purpose, so that
+# lower-case settings such as token_count stay. A TOKEN name with a digits-only value is a count or
+# a limit (TOKEN_COUNT=123456) and stays too.
+_SUFFIX = r"(?:[0-9]{1,4}(?:_[A-Z0-9]{1,16}){0,6}|(?:_[A-Z0-9]{1,16}){1,6})"
+_SUFFIXED_NAME = re.compile(
+    r"(?:(?:API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|ACCOUNT_?KEY|SECRET|PASSWORD|PASSWD|PWD)"
+    + _SUFFIX
+    + r"|TOKEN"
+    + _SUFFIX
+    + r"(?!"
+    + _SEPARATOR
+    + _KEY_QUOTE
+    + r"[0-9]{1,64}(?![^\s\"',;}\\])))"
+    + _ASSIGNED,
+    re.ASCII,
 )
 
 # In nested JSON a line break is written as backslashes and a letter, which the \s* above does not
@@ -207,6 +237,8 @@ def redact(text: str) -> str:
     # .sub() passes would let one pattern's edit hide a match from the next.
     spans = sorted(
         [m.span() for m in _CREDENTIAL.finditer(text)]
+        + [m.span() for m in _KEY_NAME.finditer(text)]
+        + [m.span() for m in _SUFFIXED_NAME.finditer(text)]
         + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
         + [m.span() for m in _GO_DECLARATION.finditer(text)]
         + [m.span() for m in _SK_DASHED.finditer(text)]
