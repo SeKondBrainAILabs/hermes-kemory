@@ -50,7 +50,6 @@ from .tools import (
     TOOL_SCHEMAS,
     Hit,
     ToolInputError,
-    cut_query,
     hit_line,
     kemory_context,
     kemory_forget,
@@ -59,6 +58,7 @@ from .tools import (
     parse_hits,
     parse_summaries,
     render_summaries,
+    search_query,
 )
 
 __all__ = [
@@ -419,7 +419,7 @@ class KemoryMemoryProvider(MemoryProvider):
         if not isinstance(query, str) or is_trivial_prompt(query):
             return "", 0
         body = {
-            "query": cut_query(query),
+            "query": search_query(query),
             "limit": config.max_recall_results,
             "search_mode": "hybrid",
         }

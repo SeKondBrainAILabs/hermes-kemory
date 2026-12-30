@@ -161,6 +161,9 @@ conversation history.
   `:=`), the value of an `Authorization: Token` header, `sk-` keys, GitHub, AWS and Slack tokens,
   JWTs and whole private key blocks. It is pattern-based and will not catch every secret, so do not
   type secrets you cannot afford to have stored.
+- The password in a `-u user:password` argument (also `-U`, `--user` and `--proxy-user`) is
+  redacted too. Any command's `-u` counts, so the text after the colon in another command's value,
+  such as docker's `-u node:node`, goes as well.
 
 ### When it is posted, and where it goes
 
@@ -186,12 +189,14 @@ memory, so they are lost if Hermes stops before the next capture point.
 
 ### What else goes to Kemory
 
-- For each non-trivial prompt, its first 1000 characters as a search query. Greetings,
+- For each non-trivial prompt, a search query: the prompt's first 1000 characters after secrets
+  are replaced with `[REDACTED]`, by the same pattern match as capture. Greetings,
   acknowledgements and slash commands send nothing.
 - A profile summary request at the start of a session. `auto_recall: false` stops this and the
   search requests.
 - The workspace path (Hermes's working directory) in the header of each capture.
-- Whatever the agent passes to a memory tool, such as a search query or a memory to store.
+- Whatever the agent passes to a memory tool, such as a search query or a memory to store. The
+  query and the memory's content are redacted first.
 - On every request: your API key, the plugin version, the Hermes version, and your OS name and
   machine type (the `User-Agent` and `X-Kemory-Client` headers).
 
@@ -202,8 +207,8 @@ Assistant replies and tool output are never sent.
 Each tool returns JSON. An error comes back as `{"error": ...}` instead of breaking the turn.
 
 - **`kemory_search(query, namespace?, limit?)`** searches your memories by meaning. `limit` is 1-20
-  and defaults to `max_recall_results`. Returns `{"results": [{"memory_id", "namespace",
-  "content"}]}`.
+  and defaults to `max_recall_results`. The query is redacted first. Returns
+  `{"results": [{"memory_id", "namespace", "content"}]}`.
 - **`kemory_store(content, namespace?)`** saves a memory. The content is redacted first. When no
   namespace is given, Kemory picks one by topic. Returns `{"stored": true, "memory_id",
   "namespace"}`.
@@ -233,13 +238,14 @@ The tests may connect only to this machine (`127.0.0.1`, `localhost` and `::1`).
 makes `socket.connect` to any other host fail, so run `uv sync` again if pytest rejects `--allow-hosts`.
 
 `scripts/fetch-hermes.sh` checks out Hermes v0.22.7 by default. To test against the oldest
-supported release, v0.22.0, pass its commit:
+supported release, v0.22.0, run:
 
 ```sh
-scripts/fetch-hermes.sh e06df9c2eae6901f4c88f464e0ae6e753c0428b8
+make test-oldest
 ```
 
-Syncing the v0.22.0 checkout rewrites `uv.lock`. Do not commit that change.
+It needs network access. It runs mypy and the tests on a temporary copy of the working tree, and
+leaves your `uv.lock` and `.hermes/` alone.
 
 ## Catalog entry
 

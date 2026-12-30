@@ -117,6 +117,88 @@ AUTH_TOKEN = re.compile(
     r'([^\s"\'\\,;$<{][^\s"\'\\,;]{5,})'
 )
 
+# Keys with '-' or '_' inside (sk-proj-, sk-ant-, sk-svcacct-) and GitHub fine-grained tokens. They
+# are not branches of _CREDENTIAL: the leftmost match wins, so in `sk-prod-db-password: <value>` the
+# key shape would take the name and leave the value.
+# The word boundary leaves names such as task- and disk- alone; the lookbehinds add back a key that
+# directly follows an escaped newline, a \uXXXX escape or a percent escape. ASCII-only, so that a
+# key directly after CJK text still has a boundary before it.
+# Two limits: an `sk-` key with a dash that is glued to a letter, digit or underscore stays (except
+# after those escapes), and an ordinary dashed name with 16 or more characters after `sk-`, such as
+# sk-learn-compatible-estimator, is redacted.
+_SK_DASHED = re.compile(
+    r"(?:\b|" + _AFTER_ESCAPE + r")sk-[A-Za-z0-9_-]{16,}", re.IGNORECASE | re.ASCII
+)
+_GITHUB_PAT = re.compile(r"github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}")
+
+
+# Whitespace in JSON nested inside JSON strings, where a line break or tab shows as \n, \r or
+# \t behind one or more backslashes.
+_DEEP_SPACE = r"(?:\s|\\{1,32}[nrt])"
+
+# The password in a user:password argument of -u, -U, --user or --proxy-user
+# (curl and the like), on any command: aliases, $CURL and prose leak it too.
+# The flag ends a short cluster (-sSu), takes spaces, '=' or list commas before
+# the value, or has it glued on (-uadmin:pw). Only the password is redacted:
+# redact() takes the one group that matched, chosen by how the value is quoted
+# (JSON-escaped quote, double, single, or none before the user name). A quote
+# glued to the flag must be followed by a user name character, or the closing
+# quote of "-u" would read as an opening one and take the prose after it.
+# Left alone: uid:gid numbers, and in place of the password a '//' (URL) or a
+# reference ($(...), ${...}, a whole $UPPER_CASE, <name>, {name}). It is its
+# own pattern, not a branch of _CREDENTIAL: a branch there would win the leftmost
+# match and leak a later secret. The flags are case-sensitive, and every
+# quantifier is bounded: redact() runs on raw prompts in prefetch.
+#
+# DEEP_USER_FLAG is the same pattern for JSON nested in JSON (see _DEEP_SPACE):
+# up to 32 backslashes before the argument's quotes, and escaped line breaks in
+# a list. redact() takes the union, so USER_FLAG's matches stay as they are.
+#
+# Any command's -u counts, so the text after the first ':' also goes from
+# harmless values such as docker's -u node:node or rsync -avu host:/path.
+# Best-effort, these still pass: a key as the user name with an empty password,
+# an all-digit pair, a password shaped like one of the references above or
+# starting with '//', unusual quoting or backslash escapes, other joins (a
+# line break, a space after '='), a value glued to a cluster, more than 8
+# letters before the u, a user name over 256 characters and the part of a
+# password past 4096.
+_ARG_END = r'(?![^\s"\'`\\])'
+
+
+# esc: the backslashes an escaped double quote must have; opt: the ones a quote
+# may have; gap: the space after a comma in an argument list.
+def _user_flag(esc: str, opt: str, gap: str) -> re.Pattern[str]:
+    not_ref = (
+        r"(?!//|" + opt + r'["\']?(?:\$[({]'
+        r"|(?:\$[A-Z_][A-Z0-9_]{0,63}|<[^<>\s]{1,64}>|\{[^{}\s]{1,64}\})" + _ARG_END + r"))"
+    )
+    return re.compile(
+        # The flag, not the tail of a longer word; it may follow a literal \n.
+        r"(?:(?<![\w-])|(?<=\\[nrt]))"
+        r"(?:(?:-[A-Za-z0-9]{0,8}[uU]|--(?:proxy-)?user)"
+        r"(?:[ \t]{1,16}|=|" + opt + r'["\'][ \t]{0,16},' + gap + r"(?=" + opt + r'["\'])'
+        r"|(?=" + opt + r'["\'][\w$.@%+-]))'
+        r"|-[uU](?=[A-Za-z0-9$:]))"
+        r"(?!" + opt + r'["\']?[0-9]{1,10}:[0-9]{1,10}' + _ARG_END + r")"
+        # user:password inside one pair of quotes.
+        r"(?:" + esc + r'"[^":\n]{0,256}:' + not_ref + r'([^"\n]{1,4096})'
+        r'|"[^":\n]{0,256}:' + not_ref + r'((?:\\.|[^"\\\n]){1,4096})'
+        r"|\\?'[^':\n]{0,256}:" + not_ref + r"([^'\n]{1,4096})"
+        # No quote around the pair; the user name, the password or both may have
+        # their own. The \"...\" form comes before \\. here, or \\. takes the
+        # opening \" and a JSON-escaped quoted password loses only its first
+        # word. The password's own \" keeps one backslash at any depth: \\.
+        # takes the others in pairs.
+        r"|(?:" + esc + r'"[^":\n]{0,256}' + esc + r'"'
+        r'|"[^":\n]{0,256}"|\'[^\':\n]{0,256}\')?'
+        r'[^\s:"\'`]{0,256}:' + not_ref + r'((?:\\"[^"\n]{1,4096}\\"|"(?:\\.|[^"\\\n]){1,4096}"'
+        r'|\'[^\'\n]{1,4096}\'|\\.|[^\s"\'`\\]){1,4096}))'
+    )
+
+
+USER_FLAG = _user_flag(r"\\", r"\\?", r"\s{0,16}")
+DEEP_USER_FLAG = _user_flag(r"\\{1,32}", r"\\{0,32}", _DEEP_SPACE + r"{0,16}")
+
 
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
@@ -127,7 +209,14 @@ def redact(text: str) -> str:
         [m.span() for m in _CREDENTIAL.finditer(text)]
         + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
         + [m.span() for m in _GO_DECLARATION.finditer(text)]
+        + [m.span() for m in _SK_DASHED.finditer(text)]
+        + [m.span() for m in _GITHUB_PAT.finditer(text)]
         + [m.span(1) for m in AUTH_TOKEN.finditer(text)]
+        + [
+            m.span(m.lastindex or 0)
+            for pattern in (USER_FLAG, DEEP_USER_FLAG)
+            for m in pattern.finditer(text)
+        ]
     )
     parts: list[str] = []
     pos = 0  # end of the last merged span

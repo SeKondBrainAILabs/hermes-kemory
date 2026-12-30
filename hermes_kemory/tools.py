@@ -19,11 +19,18 @@ CONTEXT_PATH = "/api/v1/user/context?depth=l3"
 
 # Kemory rejects a search query longer than this with a 422.
 MAX_QUERY_CHARS = 1000
+# How much of a query is redacted. redact() takes seconds on a megabyte of private-key headers and
+# prefetch runs before each turn. Above one maximum key block (16 KB), so a key that starts in the
+# part that is sent is still taken whole.
+MAX_REDACT_CHARS = 20_000
 MAX_HIT_CHARS = 1000
 MAX_LIMIT = 20
 
 # Memory text is shown inside a <kemory-context> block, so it must not be able to close it.
 _CONTEXT_TAG_RE = re.compile(r"</?\s*kemory-context\s*>", re.IGNORECASE)
+# A '<' that could still start a closing tag, to be shown escaped. '<' and '[' count because Hermes
+# later deletes its tags and notes, which start with them, and that must never leave '</' behind.
+_TAG_START_RE = re.compile(r"<(?=\s*[/<\[])")
 
 SUMMARIES_HEADER = "Profile summaries from Kemory, by namespace:"
 
@@ -35,9 +42,12 @@ class Hit:
     content: str
 
 
-def cut_query(query: str) -> str:
-    """The first MAX_QUERY_CHARS characters (not bytes) of a search query."""
-    return query[:MAX_QUERY_CHARS]
+def search_query(query: str) -> str:
+    """A search query as sent: redacted, then cut to MAX_QUERY_CHARS characters (not bytes).
+
+    Redaction comes first, so the cut cannot leave the start of a secret that no longer matches.
+    """
+    return redact(query[:MAX_REDACT_CHARS])[:MAX_QUERY_CHARS]
 
 
 def parse_hits(reply: Any, *, max_chars: int | None = None) -> list[Hit]:
@@ -71,8 +81,7 @@ def parse_hits(reply: Any, *, max_chars: int | None = None) -> list[Hit]:
 
 
 def hit_line(hit: Hit) -> str:
-    label = f"[{_one_line(hit.namespace)}] " if hit.namespace else ""
-    return f"- {label}{_neutralise(hit.content)}"
+    return _line(hit.namespace, hit.content)
 
 
 def parse_summaries(reply: Any) -> list[tuple[str, str]]:
@@ -102,8 +111,7 @@ def render_summaries(summaries: list[tuple[str, str]], max_chars: int) -> str:
     used = len(SUMMARIES_HEADER)
     shown = 0
     for namespace, summary in summaries:
-        label = f"[{_one_line(namespace)}] " if namespace else ""
-        line = f"- {label}{_neutralise(summary)}"
+        line = _line(namespace, summary)
         if used + 1 + len(line) > max_chars:
             break
         lines.append(line)
@@ -194,7 +202,7 @@ def kemory_search(
 ) -> dict[str, Any]:
     query = _required(args, "query")
     body: dict[str, Any] = {
-        "query": cut_query(query),
+        "query": search_query(query),
         "limit": _limit(args.get("limit"), config.max_recall_results),
         "search_mode": "hybrid",
     }
@@ -270,5 +278,11 @@ def _one_line(value: str) -> str:
     return " ".join(value.split())
 
 
+def _line(namespace: str, text: str) -> str:
+    """One '- [namespace] text' line of the block, both parts made safe to show in it."""
+    label = f"[{_neutralise(_one_line(namespace))}] " if namespace else ""
+    return f"- {label}{_neutralise(text)}"
+
+
 def _neutralise(text: str) -> str:
-    return _CONTEXT_TAG_RE.sub("", text)
+    return _TAG_START_RE.sub("&lt;", _CONTEXT_TAG_RE.sub("", text))
