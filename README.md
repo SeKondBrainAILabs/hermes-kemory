@@ -159,8 +159,13 @@ conversation history.
   bearer tokens, `key=value` secrets (`api_key`, `token`, `secret`, `password` and similar, also
   when the key is quoted, as in JSON or Python dicts: `"api_key": "..."`), the value of an
   `Authorization: Token` header, `sk-` keys, GitHub, AWS and Slack tokens, JWTs and whole private
-  key blocks. It is pattern-based and will not catch every secret, so do not type secrets you cannot
-  afford to have stored.
+  key blocks. A quoted `key=value` secret is replaced whole, spaces included, when its opening quote
+  comes directly after the `:`, `=` or `=>` (spaces allowed), it is on one line and it has 6 to 4096
+  characters. A value whose inner quotes are doubled or re-opened (`'it''s ...'`, `'it'\''s ...'`)
+  is not replaced whole: the part after the inner quote can stay. The same can happen to a value
+  with a quote inside that was escaped in two different ways (a Python repr inside a JSON string, or
+  JSON inside a repr). It is pattern-based and will not catch every secret, so do not type secrets
+  you cannot afford to have stored.
 
 ### When it is posted, and where it goes
 
