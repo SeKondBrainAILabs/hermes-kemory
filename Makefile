@@ -1,4 +1,4 @@
-.PHONY: check lint types test validate
+.PHONY: check lint types test validate test-oldest
 
 check: lint types test validate
 
@@ -14,3 +14,6 @@ test:
 
 validate:
 	uv run hermes plugins validate hermes_kemory
+
+test-oldest:
+	scripts/test-oldest-hermes.sh

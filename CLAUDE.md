@@ -15,7 +15,7 @@ Layers of `hermes_kemory/`, top first. "May import" is the complete list for eac
 | Layer | Module | May import from the plugin | May import from Hermes |
 | --- | --- | --- | --- |
 | 5 | `__init__.py` | `provider` | none |
-| 4 | `provider.py` | `capture`, `tools`, `client`, `config` | `agent.memory_provider`, `agent.secret_scope` |
+| 4 | `provider.py` | `capture`, `tools`, `client`, `config` | `agent.memory_provider`, `agent.secret_scope`, `hermes_constants` |
 | 3 | `capture.py` | `client`, `config`, `redact` | `agent.memory_provider` |
 | 3 | `tools.py` | `client`, `config`, `redact` | none |
 | 2 | `client.py` | `config`, and `__version__` from the package | `agent.memory_provider` |
@@ -23,7 +23,7 @@ Layers of `hermes_kemory/`, top first. "May import" is the complete list for eac
 | 1 | `redact.py` | none | none |
 
 - A module never imports one from a higher layer, or another one in its own layer. In particular, only `__init__.py` imports `provider`. The one exception is `client.py` reading `__version__` from the package (see Layout).
-- The plugin reaches Hermes through two modules, `agent.memory_provider` and `agent.secret_scope`. The one exception is `client._hermes_version()`, which imports `hermes_cli` inside a `try` only to report the Hermes version in a request header.
+- The plugin reaches Hermes through three modules: `agent.memory_provider`, `agent.secret_scope`, and `hermes_constants` (only `provider.py`, for `get_hermes_home()` before `initialize()`). The one exception is `client._hermes_version()`, which imports `hermes_cli` inside a `try` only to report the Hermes version in a request header.
 - Only `config.py` and `provider.py` may import `agent.secret_scope`, so secrets are read nowhere else.
 
 ## Hermes as a dependency
@@ -31,8 +31,8 @@ Layers of `hermes_kemory/`, top first. "May import" is the complete list for eac
 - `hermes-agent` on PyPI is 0.19.0 (2026-07-20) and lacks `spawn_context_thread`. Use Hermes from a git tag (v0.22.x) for tests.
 - Hermes cannot be a `git+` dependency: its `setup.py` raises "Building wheels or sdists for hermes-agent is not supported". Use an editable checkout in `.hermes/` as a uv path source.
 - Hermes ships no `py.typed`. Point mypy's `mypy_path` at `.hermes`, set `follow_imports = "silent"` globally and set it back to `"normal"` for `hermes_kemory.*`. A per-module override misses the top-level modules Hermes imports (on v0.22.0 `agent/secret_scope.py` imports `utils`, `hermes_constants`, `pm` and others), and mypy then reports about 330 errors inside `.hermes/`.
-- Hermes v0.22.3 declares every runtime dependency (python-dotenv, ruamel.yaml, openai, rich and others) only for `python_version >= '3.14'`. On Python 3.12 `uv sync` installs none of them and about 113 tests fail with `ModuleNotFoundError`, so `make check` fails. Create the dev venv with `uv sync -p 3.14` or run checks with `UV_PYTHON=3.14`.
-- `uv.lock` is resolved against the default Hermes pin (v0.22.3). Running `uv sync` after fetching v0.22.0 rewrites `uv.lock`; run `git checkout -- uv.lock` before committing.
+- Hermes v0.22.3 declares every runtime dependency (python-dotenv, ruamel.yaml, openai, rich and others) only for `python_version >= '3.14'`. On Python 3.12 `uv sync` installs none of them and about 113 tests fail with `ModuleNotFoundError`, so `make check` fails. `.python-version` pins 3.14, so a plain `uv sync` is right; do not override it with an older Python.
+- `uv.lock` is resolved against the default Hermes pin (v0.22.7). Running `uv sync` after fetching v0.22.0 rewrites `uv.lock`; run `git checkout -- uv.lock` before committing.
 - PyYAML is not installed with Hermes v0.22.x (it uses ruamel.yaml). In tests, load YAML with `hermes_yaml.safe_load`.
 - Validate a catalog entry with `python .hermes/scripts/validate_plugin_catalog.py <entry.yaml>` (from a test, run it with `sys.executable`). It needs a real 40-hex sha.
 

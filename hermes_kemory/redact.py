@@ -96,6 +96,20 @@ AUTH_TOKEN = re.compile(
     r'([^\s"\'\\,;$<{][^\s"\'\\,;]{5,})'
 )
 
+# Keys with '-' or '_' inside (sk-proj-, sk-ant-, sk-svcacct-) and GitHub fine-grained tokens. They
+# are not branches of _CREDENTIAL: the leftmost match wins, so in `sk-prod-db-password: <value>` the
+# key shape would take the name and leave the value.
+# The word boundary leaves names such as task- and disk- alone; the lookbehinds add back a key that
+# directly follows an escaped newline, a \uXXXX escape or a percent escape. ASCII-only, so that a
+# key directly after CJK text still has a boundary before it.
+# Two limits: an `sk-` key with a dash that is glued to a letter, digit or underscore stays (except
+# after those escapes), and an ordinary dashed name with 16 or more characters after `sk-`, such as
+# sk-learn-compatible-estimator, is redacted.
+_SK_DASHED = re.compile(
+    r"(?:\b|" + _AFTER_ESCAPE + r")sk-[A-Za-z0-9_-]{16,}", re.IGNORECASE | re.ASCII
+)
+_GITHUB_PAT = re.compile(r"github_pat_[A-Za-z0-9]{16,}_[A-Za-z0-9]{32,}")
+
 
 # Whitespace in JSON nested inside JSON strings, where a line break or tab shows as \n, \r or
 # \t behind one or more backslashes.
@@ -173,6 +187,8 @@ def redact(text: str) -> str:
     spans = sorted(
         [m.span() for m in _CREDENTIAL.finditer(text)]
         + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
+        + [m.span() for m in _SK_DASHED.finditer(text)]
+        + [m.span() for m in _GITHUB_PAT.finditer(text)]
         + [m.span(1) for m in AUTH_TOKEN.finditer(text)]
         + [
             m.span(m.lastindex or 0)

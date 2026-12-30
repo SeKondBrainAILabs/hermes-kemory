@@ -198,12 +198,12 @@ class KemoryClient:
         pin = self._config.org_pin
         if not pin or pin == org_id:
             return None
-        return KemoryInert(
-            "org_mismatch",
+        message = (
             f"Kemory is set to organisation {pin} but this API key belongs to organisation "
             f"{org_id}, so nothing is sent. Fix the organisation setting or use a key from "
-            f"organisation {pin}.",
+            f"organisation {pin}."
         )
+        return KemoryInert("org_mismatch", self._scrub(message))
 
     def _exchange(
         self, method: str, path: str, org_id: str | None, body: dict[str, Any] | None, end: float
@@ -292,7 +292,7 @@ class KemoryClient:
                 status,
             )
         if status == 403 and _is_residency(payload):
-            raise KemoryInert("wrong_region", _residency_message(payload), status)
+            raise KemoryInert("wrong_region", self._scrub(_residency_message(payload)), status)
         detail = self._detail(payload)
         suffix = f": {detail}" if detail else ""
         if status == 429:
@@ -326,7 +326,12 @@ class KemoryClient:
 
     def _scrub(self, value: object) -> str:
         """Text for a message or log line, with the API key removed in case a server echoed it."""
-        return str(value).replace(self._config.api_key, "[REDACTED]")
+        text = str(value)
+        key = self._config.api_key
+        # json.dumps and the reprs in http.client's header and URL errors escape some characters.
+        for form in (key, json.dumps(key)[1:-1], repr(key)[1:-1], ascii(key)[1:-1]):
+            text = text.replace(form, "[REDACTED]")
+        return text
 
 
 def _read_limited(resp: Any) -> bytes:

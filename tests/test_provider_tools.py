@@ -157,6 +157,8 @@ def test_context_tool(start_provider: StartProvider, fake_kemory: FakeKemory) ->
         },
     )
     running = start_provider()
+    # Otherwise the request from initialize() may not have arrived when they are counted below.
+    assert running.provider.wait_for_context(5)
 
     result = running.tool("kemory_context", {})
 
