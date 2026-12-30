@@ -66,8 +66,28 @@ _SUFFIXED_NAME = re.compile(
 # A line break has 1, 2, 4, 8 and 16 backslashes at JSON levels 1 to 5, hence the cap of 32; the cap
 # on the whole run keeps long inputs fast.
 _BREAK = r"(?:\s|\\{1,32}[nrt]){0,256}"
+_NESTED_SEPARATOR = _KEY_QUOTE + _BREAK + r"[:=]>?" + _BREAK
 _NESTED_ASSIGNMENT = re.compile(
-    _KEY_WORD + _KEY_QUOTE + _BREAK + r"[:=]>?" + _BREAK + _VALUE,
+    _KEY_WORD + _NESTED_SEPARATOR + _VALUE,
+    re.IGNORECASE | re.ASCII,
+)
+
+# _VALUE stops at the first space, so a quoted value is also taken whole, up to its closing quote,
+# which stays in the text. The value is only looked ahead at: a match that consumed it would hide a
+# later key word, as in `read -p "Password: " pw; SECRET="..."`, where the label's closing quote
+# reads as an opening one. So after a quoted label such as print("token: ") the text up to the next
+# such quote on that line is redacted too, because a missed password is worse.
+# The value is compared with the opening quote at every character, so both are capped to keep long
+# inputs fast. A quote has 1, 3, 7 and 15 backslashes at JSON levels 1 to 4, hence the cap of 16.
+_QUOTED_VALUE = re.compile(
+    _KEY_WORD + _NESTED_SEPARATOR + r"(?=(?P<open>\\{0,16}[\"'])(?P<value>"
+    # A plain quote: \" and the other kind of quote are part of the value.
+    r"(?<!\\[\"'])(?:(?!(?P=open))[^\\\n]|\\[^\n]){6,4096}"
+    # An escaped quote, as in JSON inside a string.
+    r"|(?:(?!(?<!\\)(?P=open))[^\n]){6,4096}(?<!\\)"
+    # Otherwise up to the first such quote.
+    r"|(?:(?!(?P=open))[^\n]){6,4096}"
+    r")(?P=open))",
     re.IGNORECASE | re.ASCII,
 )
 
@@ -240,6 +260,7 @@ def redact(text: str) -> str:
         + [m.span() for m in _KEY_NAME.finditer(text)]
         + [m.span() for m in _SUFFIXED_NAME.finditer(text)]
         + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
+        + [(m.start(), m.end("value")) for m in _QUOTED_VALUE.finditer(text)]
         + [m.span() for m in _GO_DECLARATION.finditer(text)]
         + [m.span() for m in _SK_DASHED.finditer(text)]
         + [m.span() for m in _GITHUB_PAT.finditer(text)]

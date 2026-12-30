@@ -1,5 +1,6 @@
 import json
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -37,6 +38,7 @@ SHAPES = {
     "json-inside-json": r"{\\\"K\\\": \\\"V\\\"}",
     "with-neighbour": '{"K": "V", "user": "bob"}',
 }
+QUOTED_SHAPES = {name: shape for name, shape in SHAPES.items() if name != "quoted-key-bare-value"}
 
 
 @pytest.mark.parametrize(
@@ -226,3 +228,106 @@ def test_long_escaped_break_runs_stay_fast(text: str) -> None:
     start = time.monotonic()
     redact(text)
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"password": "correct horse battery"}',
+        "{'password': 'correct horse battery'}",
+    ],
+)
+def test_quoted_value_with_spaces_is_fully_redacted(text: str) -> None:
+    out = redact(text)
+    for word in ("correct", "horse", "battery"):
+        assert word not in out, out
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["correct horse battery", "ab correct horse battery", "correct, horse; battery}"],
+    ids=["spaces", "short-first-word", "punctuation"],
+)
+@pytest.mark.parametrize("shape", QUOTED_SHAPES.values(), ids=QUOTED_SHAPES.keys())
+@pytest.mark.parametrize("key", KEY_WORDS)
+def test_no_word_of_a_quoted_value_survives(key: str, shape: str, value: str) -> None:
+    out = redact(shape.replace("K", key).replace("V", value))
+    for word in value.split():
+        assert word not in out, out
+
+
+@pytest.mark.parametrize(
+    "encode",
+    [json.dumps, repr, lambda data: json.dumps(json.dumps(data))],
+    ids=["json", "repr", "json-inside-json"],
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        'say "correct horse" battery',
+        "it's a correct horse battery",
+        "correct horse battery\\",
+        "correct horse \\ battery",
+    ],
+    ids=["double-quotes", "apostrophe", "ends-in-backslash", "backslash-inside"],
+)
+def test_quotes_and_backslashes_inside_a_quoted_value_do_not_end_it(
+    value: str, encode: Callable[[dict[str, str]], str]
+) -> None:
+    out = redact(encode({"password": value, "user": "bob the builder"}))
+    for word in ("correct", "horse", "battery"):
+        assert word not in out, out
+    assert "bob the builder" in out
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"password": "correct horse battery"}', '{"[REDACTED]"}'),
+        ("{'password': 'correct horse battery'}", "{'[REDACTED]'}"),
+        (
+            '{"password": "correct horse battery", "user": "bob the builder"}',
+            '{"[REDACTED]", "user": "bob the builder"}',
+        ),
+        ('{"password": "to be or not"}', '{"[REDACTED]"}'),
+        ('{"password": "ab cde"}', '{"[REDACTED]"}'),
+        ('token: "abc def ghi" and pwd="jkl mno pqr"', '[REDACTED]" and [REDACTED]"'),
+    ],
+)
+def test_quoted_value_with_spaces_exact_outputs(text: str, expected: str) -> None:
+    assert redact(text) == expected
+
+
+def test_quoted_value_is_replaced_whole_up_to_4096_characters() -> None:
+    longest = ("ab " * 1366)[:4095] + "z"
+    assert redact('{"password": "' + longest + '"}') == '{"[REDACTED]"}'
+    too_long = '{"password": "' + ("ab " * 1366)[:4096] + 'z"}'
+    assert redact(too_long) == too_long
+
+
+def test_quoted_value_after_an_escaped_line_break_is_replaced_whole() -> None:
+    # Levels 1 to 4 only: a quote at level 5 has 31 backslashes, more than the pattern takes.
+    for nested in nested_json('password:\n "correct horse battery"')[:4]:
+        out = redact(nested)
+        for word in ("correct", "horse", "battery"):
+            assert word not in out, out
+
+
+def test_secret_after_a_quoted_prompt_label_is_redacted() -> None:
+    out = redact('read -p "Password: " pw; export SECRET="correct horse battery"')
+    for word in ("correct", "horse", "battery"):
+        assert word not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"password": "", "note": "plain text here"}',
+        '{"password": "ab cd", "user": "bob the builder"}',
+        '{"tokens": "three small words", "password_hint": "my first pet"}',
+        'the "token" field is "always empty here"',
+    ],
+    ids=["empty", "five-characters", "other-keys", "prose"],
+)
+def test_quoted_text_that_is_not_a_secret_value_is_kept(text: str) -> None:
+    assert redact(text) == text

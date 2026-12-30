@@ -163,6 +163,13 @@ conversation history.
   key blocks. Other forms of a name can be missed, for example `db_password_prod` or
   `ENCRYPTION_KEY`. It is pattern-based and will not catch every secret, so do not type secrets you
   cannot afford to have stored.
+- A quoted `key=value` secret is replaced whole, spaces included, when its opening quote comes
+  directly after the `:`, `=` or `=>` (spaces allowed), it is on one line and it has 6 to 4096
+  characters. A value whose inner quotes are doubled or re-opened (`'it''s ...'`, `'it'\''s ...'`)
+  is not replaced whole: the part after the inner quote can stay. The same can happen to a value
+  with a quote inside that was escaped in two different ways (a Python repr inside a JSON string, or
+  JSON inside a repr). After Go's `:=` or one of the longer names, only the first word of a quoted
+  value is replaced, and a longer name assigned with `:=` is not covered.
 - The password in a `-u user:password` argument (also `-U`, `--user` and `--proxy-user`) is
   redacted too. Any command's `-u` counts, so the text after the colon in another command's value,
   such as docker's `-u node:node`, goes as well.
