@@ -467,7 +467,8 @@ def test_reinitialize_waits_for_the_running_post_and_stops_the_old_writer(
     old = running.provider._capture
     assert old is not None
     worker = old._worker
-    assert worker is not None and worker.is_alive()
+    assert worker is not None
+    assert worker.is_alive()
 
     initialize_again(running)
 
@@ -573,7 +574,8 @@ def test_no_capture_after_client_goes_inert(start_provider: StartProvider) -> No
     running.turns("one", "two", "three")
     assert running.server.wait_for_posts(1)
     running.server.wait_quiet()
-    assert running.provider._client is not None and running.provider._client.inert_reason
+    assert running.provider._client is not None
+    assert running.provider._client.inert_reason
 
     running.turns("four", "five", "six")
     running.provider.on_session_end([])

@@ -27,7 +27,9 @@ def test_project_selects_python_314_or_newer() -> None:
     data = tomllib.loads((ROOT / "pyproject.toml").read_text())
     spec = data["project"]["requires-python"]
     bound = _lower_bound(spec)
-    assert bound is not None and bound >= (3, 14), (
+    message = (
         f"no .python-version and requires-python = {spec!r}: uv may pick an "
         "interpreter below 3.14, where Hermes installs no runtime dependencies"
     )
+    assert bound is not None, message
+    assert bound >= (3, 14), message

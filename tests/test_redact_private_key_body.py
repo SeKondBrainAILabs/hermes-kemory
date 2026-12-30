@@ -61,7 +61,8 @@ def test_every_private_key_format_is_redacted(block: str) -> None:
 def test_whole_block_becomes_one_placeholder() -> None:
     out = redact(PEM)
     assert out == REDACTED
-    assert "BEGIN" not in out and "END" not in out
+    assert "BEGIN" not in out
+    assert "END" not in out
 
 
 @pytest.mark.parametrize(

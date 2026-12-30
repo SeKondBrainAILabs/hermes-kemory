@@ -17,7 +17,7 @@ from .fake_kemory import FakeKemory, RecordedRequest
 
 
 @pytest.fixture(autouse=True)
-def hermes_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+def hermes_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point HERMES_HOME at an empty tmp dir and drop every Kemory setting from the environment."""
     home = tmp_path / "hermes-home"
     home.mkdir()
@@ -27,7 +27,7 @@ def hermes_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
             monkeypatch.delenv(name)
     # The Hermes checkout has a plugins/ dir that Hermes would scan as project plugins.
     monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
-    yield home
+    return home
 
 
 @pytest.fixture(autouse=True)
