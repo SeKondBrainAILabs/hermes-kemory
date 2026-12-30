@@ -76,7 +76,7 @@ def load_config(hermes_home: str) -> KemoryConfig:
         )
 
     file_values = read_config_file(hermes_home)
-    base_url = _base_url(_secret(URL_ENV) or _text(file_values.get("base_url")) or DEFAULT_BASE_URL)
+    base_url = _resolve_base_url(file_values)
     org_pin = _secret(ORG_ID_ENV) or _text(file_values.get("org_id")) or None
 
     return KemoryConfig(
@@ -92,6 +92,18 @@ def load_config(hermes_home: str) -> KemoryConfig:
         capture_min_new_prompts=_integer(file_values, "capture_min_new_prompts", 3, 1, 12),
         context_max_chars=_integer(file_values, "context_max_chars", 4000, 500, None),
     )
+
+
+def load_base_url(hermes_home: str) -> str:
+    """Return the URL a session in this Hermes home would use, without needing an API key.
+
+    Raises only ConfigError.
+    """
+    return _resolve_base_url(read_config_file(hermes_home))
+
+
+def _resolve_base_url(file_values: dict[str, Any]) -> str:
+    return _base_url(_secret(URL_ENV) or _text(file_values.get("base_url")) or DEFAULT_BASE_URL)
 
 
 def _secret(name: str) -> str:

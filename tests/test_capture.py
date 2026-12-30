@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 
 from hermes_kemory.capture import prompt_from_content
+from hermes_kemory.redact import redact
 
 from .conftest import Running, StartProvider
 from .fake_kemory import KEY_ORG_ID, RecordedRequest
@@ -716,3 +718,65 @@ def test_captured_that_is_not_a_list_warns_once_and_is_replaced(
         sha(p) for p in ("one", "two", "three", "four", "five", "six")
     ]
     assert list(running.state_file().parent.iterdir()) == [running.state_file()]
+
+
+def test_repeated_pending_prompt_is_posted_once(start_provider: StartProvider) -> None:
+    running = start_provider()
+
+    running.turns("one", "one", "two", "three")
+    assert running.server.wait_for_posts(1)
+    running.server.wait_quiet()
+
+    (post,) = running.posts()
+    assert body_lines(post) == ["- one", "- two", "- three"]
+
+
+def test_turns_after_shutdown_are_ignored(start_provider: StartProvider) -> None:
+    running = start_provider()
+    running.provider.shutdown()
+
+    running.turns("one", "two", "three")
+    running.server.wait_quiet()
+
+    assert running.posts() == []
+
+
+def test_switch_after_shutdown_queues_no_adopt_job(start_provider: StartProvider) -> None:
+    running = start_provider()
+    running.state_file().parent.mkdir(parents=True)
+    running.state_file().write_text(json.dumps({"captured": [sha("one")]}))
+    running.provider.shutdown()
+    before = set(threading.enumerate())
+
+    running.provider.on_session_switch("s2", parent_session_id="s1", reset=False)
+
+    # The mark is still carried over at once, but no writer is started for the second adopt.
+    assert captured_hashes(running, "s2") == [sha("one")]
+    assert [t.name for t in set(threading.enumerate()) - before if t.name == "kemory-capture"] == []
+
+
+def test_writer_logs_a_failed_job_and_sends_the_next_post(
+    start_provider: StartProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    running = start_provider()
+    failed = threading.Event()
+
+    def fail_once(text: str) -> str:
+        monkeypatch.setattr("hermes_kemory.capture.redact", redact)
+        failed.set()
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("hermes_kemory.capture.redact", fail_once)
+
+    with caplog.at_level(logging.WARNING, logger="hermes_kemory.capture"):
+        running.turns("one", "two", "three")
+        assert failed.wait(5)
+        running.turn("four")
+        assert running.server.wait_for_posts(1)
+        running.server.wait_quiet()
+
+    (post,) = running.posts()
+    assert body_lines(post) == ["- one", "- two", "- three", "- four"]
+    assert "Kemory capture failed and was skipped" in [r.getMessage() for r in caplog.records]
