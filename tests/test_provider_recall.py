@@ -221,6 +221,27 @@ def test_long_query_cut_to_1000_chars(
     assert "- [user:profile] Likes tea." in block
 
 
+def test_recall_query_is_redacted(start_provider: StartProvider, fake_kemory: FakeKemory) -> None:
+    running = start_provider()
+
+    running.prefetch("why does curl -u admin:S3cretPassw0rd https://x.test return 401")
+
+    (request,) = searches(fake_kemory)
+    assert request.body["query"] == "why does curl -u admin:[REDACTED] https://x.test return 401"
+
+
+def test_recall_query_is_redacted_before_it_is_cut(
+    start_provider: StartProvider, fake_kemory: FakeKemory
+) -> None:
+    running = start_provider()
+
+    # Called on the provider itself: through the manager, Hermes would redact the text first.
+    running.provider.prefetch("a" * 986 + " password=hunter2hunter2")
+
+    (request,) = searches(fake_kemory)
+    assert request.body["query"] == "a" * 986 + " [REDACTED]"
+
+
 def test_query_is_cut_on_characters_not_bytes(
     start_provider: StartProvider, fake_kemory: FakeKemory
 ) -> None:

@@ -161,6 +161,9 @@ conversation history.
   `Authorization: Token` header, `sk-` keys, GitHub, AWS and Slack tokens, JWTs and whole private
   key blocks. It is pattern-based and will not catch every secret, so do not type secrets you cannot
   afford to have stored.
+- The password in a `-u user:password` argument (also `-U`, `--user` and `--proxy-user`) is
+  redacted too. Any command's `-u` counts, so the text after the colon in another command's value,
+  such as docker's `-u node:node`, goes as well.
 
 ### When it is posted, and where it goes
 
@@ -186,8 +189,8 @@ memory, so they are lost if Hermes stops before the next capture point.
 
 ### What else goes to Kemory
 
-- For each non-trivial prompt, its first 1000 characters as a search query. Greetings,
-  acknowledgements and slash commands send nothing.
+- For each non-trivial prompt, its first 1000 characters as a search query, with secrets redacted
+  as in captures. Greetings, acknowledgements and slash commands send nothing.
 - A profile summary request at the start of a session. `auto_recall: false` stops this and the
   search requests.
 - The workspace path (Hermes's working directory) in the header of each capture.
@@ -202,8 +205,8 @@ Assistant replies and tool output are never sent.
 Each tool returns JSON. An error comes back as `{"error": ...}` instead of breaking the turn.
 
 - **`kemory_search(query, namespace?, limit?)`** searches your memories by meaning. `limit` is 1-20
-  and defaults to `max_recall_results`. Returns `{"results": [{"memory_id", "namespace",
-  "content"}]}`.
+  and defaults to `max_recall_results`. The query is redacted first. Returns
+  `{"results": [{"memory_id", "namespace", "content"}]}`.
 - **`kemory_store(content, namespace?)`** saves a memory. The content is redacted first. When no
   namespace is given, Kemory picks one by topic. Returns `{"stored": true, "memory_id",
   "namespace"}`.
