@@ -189,12 +189,14 @@ memory, so they are lost if Hermes stops before the next capture point.
 
 ### What else goes to Kemory
 
-- For each non-trivial prompt, its first 1000 characters as a search query, with secrets redacted
-  as in captures. Greetings, acknowledgements and slash commands send nothing.
+- For each non-trivial prompt, a search query: the prompt's first 1000 characters after secrets
+  are replaced with `[REDACTED]`, by the same pattern match as capture. Greetings,
+  acknowledgements and slash commands send nothing.
 - A profile summary request at the start of a session. `auto_recall: false` stops this and the
   search requests.
 - The workspace path (Hermes's working directory) in the header of each capture.
-- Whatever the agent passes to a memory tool, such as a search query or a memory to store.
+- Whatever the agent passes to a memory tool, such as a search query or a memory to store. The
+  query and the memory's content are redacted first.
 - On every request: your API key, the plugin version, the Hermes version, and your OS name and
   machine type (the `User-Agent` and `X-Kemory-Client` headers).
 

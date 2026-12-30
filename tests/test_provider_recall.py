@@ -13,13 +13,20 @@ from agent.memory_manager import build_memory_context_block  # type: ignore[attr
 from agent.memory_provider import RecallStatus
 
 from hermes_kemory.provider import _format_block
+from hermes_kemory.redact import redact
 from hermes_kemory.tools import Hit, hit_line, render_summaries
 
 from .conftest import Running, StartProvider
 from .fake_kemory import FakeKemory
+from .test_redact import CREDENTIALS
+from .test_redact_private_key_body import PEM
 
 SEARCH = "/api/v1/memories/search"
 CONTEXT = "/api/v1/user/context"
+# Credentials the plugin's redact() removes but Hermes's own egress redaction lets through.
+SECRETS = ["password=hunter2hunter2", "token=abcdef123456", "Bearer abcdef12345678"]
+# The two ways a search query reaches Kemory.
+SEARCH_PATHS = ["prefetch", "tool"]
 
 _CLOSE_TAG = re.compile(r"</\s*kemory-context\s*>", re.IGNORECASE)
 _HERMES_CLOSE_TAG = re.compile(r"</\s*memory-context\s*>", re.IGNORECASE)
@@ -67,6 +74,18 @@ HITS = {
 
 def searches(server: FakeKemory) -> list[Any]:
     return [r for r in server.requests if r.method == "POST" and r.path == SEARCH]
+
+
+def search_queries(server: FakeKemory) -> list[str]:
+    return [r.body["query"] for r in searches(server)]
+
+
+def send_query(running: Running, path: str, query: str) -> None:
+    """Call the provider itself: the MemoryManager redacts some of a query before passing it on."""
+    if path == "prefetch":
+        running.provider.prefetch(query)
+    else:
+        running.provider.handle_tool_call("kemory_search", {"query": query})
 
 
 def started(start_provider: StartProvider, server: FakeKemory, **config: Any) -> Running:
@@ -311,6 +330,65 @@ def test_recall_status_reflects_last_prefetch(
     fake_kemory.reply("POST", SEARCH, 500, {"detail": "boom"})
     assert running.prefetch("a failing search") == ""
     assert running.provider.recall_status() is None
+
+
+@pytest.mark.parametrize("secret", SECRETS)
+def test_prefetch_query_is_redacted(
+    start_provider: StartProvider, fake_kemory: FakeKemory, secret: str
+) -> None:
+    assert secret not in redact(secret)
+    fake_kemory.reply("GET", CONTEXT, 200, {"namespaces": []})
+    fake_kemory.reply("POST", SEARCH, 200, {"items": []})
+    running = start_provider()
+    assert running.provider.wait_for_context(5)
+
+    running.prefetch(f"why does this fail: {secret} with the API?")
+
+    (query,) = search_queries(fake_kemory)
+    assert secret not in query
+
+
+@pytest.mark.parametrize("secret", SECRETS)
+def test_search_tool_query_is_redacted(
+    start_provider: StartProvider, fake_kemory: FakeKemory, secret: str
+) -> None:
+    fake_kemory.reply("POST", SEARCH, 200, {"items": []})
+    running = start_provider()
+
+    running.tool("kemory_search", {"query": f"notes about {secret} please"})
+
+    (query,) = search_queries(fake_kemory)
+    assert secret not in query
+
+
+@pytest.mark.parametrize("path", SEARCH_PATHS)
+def test_every_credential_shape_is_redacted_in_search_queries(
+    start_provider: StartProvider, fake_kemory: FakeKemory, path: str
+) -> None:
+    running = started(start_provider, fake_kemory)
+    credentials = [*CREDENTIALS, PEM]
+
+    for credential in credentials:
+        send_query(running, path, f"before {credential} after")
+
+    # One entry per credential, so a search that was never sent fails this too.
+    assert search_queries(fake_kemory) == ["before [REDACTED] after"] * len(credentials)
+
+
+@pytest.mark.parametrize("path", SEARCH_PATHS)
+@pytest.mark.parametrize(
+    "secret", ["password=hunter2hunter2", PEM], ids=["password", "private-key"]
+)
+def test_secret_across_the_query_cut_is_redacted(
+    start_provider: StartProvider, fake_kemory: FakeKemory, path: str, secret: str
+) -> None:
+    running = started(start_provider, fake_kemory)
+    before = "x" * 950 + " " * 35  # the secret starts before character 1000 and ends after it
+
+    send_query(running, path, f"{before}{secret} and the rest of the question")
+
+    expected = f"{before}[REDACTED] and the rest of the question"[:1000]
+    assert search_queries(fake_kemory) == [expected]
 
 
 @pytest.mark.parametrize(
