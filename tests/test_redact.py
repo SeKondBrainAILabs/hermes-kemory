@@ -832,3 +832,74 @@ def test_long_backslash_runs_stay_fast(start: str, end: str) -> None:
     began = time.monotonic()
     assert redact(text) == text
     assert time.monotonic() - began < 5
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"token = getToken()\npassword = {VALUE}",
+        f'token: getToken()\npassword: "{VALUE}"',
+    ],
+    ids=["equals", "colon"],
+)
+def test_unquoted_value_does_not_hide_the_assignment_on_the_next_escaped_line(text: str) -> None:
+    assert VALUE not in redact(text)
+    nested = json.dumps({"m": text})
+    assert VALUE not in redact(nested)
+
+
+@pytest.mark.parametrize("quote", ["", '"'], ids=["bare", "quoted"])
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\n\t"], ids=["lf", "crlf", "lf_tab"])
+@pytest.mark.parametrize(
+    ("first", "second", "sign"),
+    [
+        ("token", "password", "="),
+        ("token", "password", ":"),
+        ("token", "password", ":="),
+        # A longer name with ':=' is not covered, as README says.
+        ("access_key", "secret_key", "="),
+        ("access_key", "secret_key", ":"),
+        ("DB_PASSWORD_PROD", "API_KEY_2", "="),
+        ("DB_PASSWORD_PROD", "API_KEY_2", ":"),
+    ],
+)
+def test_next_assignment_is_redacted_at_every_json_depth(
+    first: str, second: str, sign: str, line_break: str, quote: str
+) -> None:
+    code = f"{first} {sign} getToken(){line_break}{second} {sign} {quote}{VALUE}{quote}"
+    for text in [code, *nested_json(code)]:
+        assert VALUE not in redact(text)
+
+
+@pytest.mark.parametrize("sign", ["=", ": ", " := "], ids=["equals", "colon", "go"])
+@pytest.mark.parametrize(
+    ("value", "fragments"),
+    [
+        (r"first\nsecond", ["first", "second"]),
+        (r"C:\new\temp99", ["C:", "new", "temp99"]),
+        (r"ab\npassword", ["ab", "password"]),
+    ],
+    ids=["words", "windows_path", "ends_in_a_key_word"],
+)
+def test_value_holding_a_backslash_n_is_redacted_whole(
+    value: str, fragments: list[str], sign: str
+) -> None:
+    line = f"before password{sign}{value} after"
+    assert redact(line) == "before [REDACTED] after"
+    for text in nested_json(line):
+        redacted = redact(text)
+        assert redacted.endswith(text[text.index(" after") :])
+        for fragment in fragments:
+            assert fragment not in redacted
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["token=", "secret_key=", "TOKEN_2=", "token:=", "token = f()\\n"],
+    ids=["key_word", "key_name", "suffixed_name", "go", "escaped_lines"],
+)
+def test_names_inside_one_long_value_stay_fast(unit: str) -> None:
+    text = unit * (100_000 // len(unit))
+    start = time.monotonic()
+    redact(text)
+    assert time.monotonic() - start < 5
