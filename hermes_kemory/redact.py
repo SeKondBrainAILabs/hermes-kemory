@@ -1,6 +1,7 @@
 """Removes credentials from text before it leaves the machine."""
 
 import re
+from collections.abc import Iterator
 
 REDACTED = "[REDACTED]"
 
@@ -11,7 +12,13 @@ _KEY_WORD = (
 )
 # The closing quote of a quoted key word, and the value after the assignment sign.
 _KEY_QUOTE = r"(?:\\*[\"'])?"
-_VALUE = r"(?:\\*[\"'])?(?:bearer\s+)?[^\s\"',;}]{6,}"
+_VALUE_START = r"(?:\\*[\"'])?(?:bearer\s+)?"
+_VALUE_CHAR = r"[^\s\"',;}]"
+_VALUE = _VALUE_START + _VALUE_CHAR + r"{6,}"
+# For patterns passed to _assignment_spans: six characters of the value are only looked ahead at,
+# and _VALUE_REST then finds where it ends.
+_VALUE_AHEAD = _VALUE_START + r"(?=" + _VALUE_CHAR + r"{6})"
+_VALUE_REST = re.compile(_VALUE_CHAR + r"+", re.ASCII)
 # What follows a key name: the assignment sign, then the value.
 _SEPARATOR = _KEY_QUOTE + r"\s*[:=]>?\s*"
 _ASSIGNED = _SEPARATOR + _VALUE
@@ -39,7 +46,9 @@ _CREDENTIAL = re.compile(
 # leaving that name's secret in clear. Names ending in a kind of key, in any case
 # (AWS_SECRET_ACCESS_KEY, privateKey):
 _KEY_NAME = re.compile(
-    r"(?:secret[a-z0-9_-]{0,24}?key|private[_-]?key|access[_-]?key|account[_-]?key)" + _ASSIGNED,
+    r"(?:secret[a-z0-9_-]{0,24}?key|private[_-]?key|access[_-]?key|account[_-]?key)"
+    + _SEPARATOR
+    + _VALUE_AHEAD,
     re.IGNORECASE | re.ASCII,
 )
 
@@ -56,7 +65,8 @@ _SUFFIXED_NAME = re.compile(
     + _SEPARATOR
     + _KEY_QUOTE
     + r"[0-9]{1,64}(?![^\s\"',;}\\])))"
-    + _ASSIGNED,
+    + _SEPARATOR
+    + _VALUE_AHEAD,
     re.ASCII,
 )
 
@@ -68,7 +78,7 @@ _SUFFIXED_NAME = re.compile(
 _BREAK = r"(?:\s|\\{1,32}[nrt]){0,256}"
 _NESTED_SEPARATOR = _KEY_QUOTE + _BREAK + r"[:=]>?" + _BREAK
 _NESTED_ASSIGNMENT = re.compile(
-    _KEY_WORD + _NESTED_SEPARATOR + _VALUE,
+    _KEY_WORD + _NESTED_SEPARATOR + _VALUE_AHEAD,
     re.IGNORECASE | re.ASCII,
 )
 
@@ -108,7 +118,7 @@ _GO_DECLARATION = re.compile(
     + _BREAK
     + r":=)"
     + _GO_CONVERSION
-    + _VALUE,
+    + _VALUE_AHEAD,
     re.IGNORECASE | re.ASCII,
 )
 
@@ -250,6 +260,18 @@ USER_FLAG = _user_flag(r"\\", r"\\?", r"\s{0,16}")
 DEEP_USER_FLAG = _user_flag(r"\\{1,32}", r"\\{0,32}", _DEEP_SPACE + r"{0,16}")
 
 
+def _assignment_spans(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
+    """Yield each assignment's span, from its name to the end of its value."""
+    # The match does not consume the value: in JSON-escaped text a value runs over \n into the next
+    # line, and a consumed value would hide the name there. The end is remembered so that names
+    # inside one long value do not each scan it again, which would be quadratic.
+    end = 0
+    for m in pattern.finditer(text):
+        if m.end() >= end and (rest := _VALUE_REST.match(text, m.end())):
+            end = rest.end()
+        yield m.start(), end
+
+
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
     text = _PRIVATE_KEY.sub(REDACTED, text)
@@ -257,11 +279,11 @@ def redact(text: str) -> str:
     # .sub() passes would let one pattern's edit hide a match from the next.
     spans = sorted(
         [m.span() for m in _CREDENTIAL.finditer(text)]
-        + [m.span() for m in _KEY_NAME.finditer(text)]
-        + [m.span() for m in _SUFFIXED_NAME.finditer(text)]
-        + [m.span() for m in _NESTED_ASSIGNMENT.finditer(text)]
+        + list(_assignment_spans(_KEY_NAME, text))
+        + list(_assignment_spans(_SUFFIXED_NAME, text))
+        + list(_assignment_spans(_NESTED_ASSIGNMENT, text))
         + [(m.start(), m.end("value")) for m in _QUOTED_VALUE.finditer(text)]
-        + [m.span() for m in _GO_DECLARATION.finditer(text)]
+        + list(_assignment_spans(_GO_DECLARATION, text))
         + [m.span() for m in _SK_DASHED.finditer(text)]
         + [m.span() for m in _GITHUB_PAT.finditer(text)]
         + [m.span(1) for m in AUTH_TOKEN.finditer(text)]
