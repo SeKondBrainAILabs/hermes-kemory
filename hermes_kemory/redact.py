@@ -1,5 +1,6 @@
 """Removes credentials from text before it leaves the machine."""
 
+import base64
 import re
 
 REDACTED = "[REDACTED]"
@@ -250,6 +251,56 @@ USER_FLAG = _user_flag(r"\\", r"\\?", r"\s{0,16}")
 DEEP_USER_FLAG = _user_flag(r"\\{1,32}", r"\\{0,32}", _DEEP_SPACE + r"{0,16}")
 
 
+# The password in scheme://user:password@host. Only group 1 is redacted, so scheme, user and host
+# stay readable. A '/' may have backslashes before it (JSON). The password runs to the last '@'
+# before whitespace, '/', '?' or '#', so one that holds '@' goes whole. _QUOTE_END is a closing
+# quote and the punctuation after it, as in minified JSON: the user name and anything after the
+# first '@' stop there, and a port (1-5 digits) followed by one is not a password. Without that,
+# {"api":"http://localhost:8080","owner":"jo@x.com"} would lose everything from 8080 to jo.
+# Its backslash run is capped because it is tried at every character: uncapped, it is quadratic.
+_QUOTE_END = r"\\{0,32}[\"'`][,;:)\]}>]"
+_URL_PASSWORD = re.compile(
+    r":\\*/\\*/(?:(?!" + _QUOTE_END + r")[^\s:/])*:"
+    r"(?!\d{1,5}(?:" + _QUOTE_END + r"|[)\]}>][,;:)\]}>]))"
+    r"([^\s/?#@]+(?:@(?:(?!" + _QUOTE_END + r")[^\s/?#@])*)*)@"
+)
+
+# The credential in an "Authorization: Basic" header, base64 or plain user:password.
+# The lookahead wants a digit, a symbol, or a lowercase letter with an uppercase one after it, so
+# "Basic authentication" and "Basic YOUR_CREDENTIALS_HERE" stay; $, < and { start a placeholder.
+# _ESCAPED is '/', '+' or '=' as some JSON encoders write them: \/, \u002b, \u003d.
+_ESCAPED = r"\\+(?:/|u00(?:2[BbFf]|3[Dd]))"
+_AUTH_BASIC = re.compile(
+    _AUTH_HEADER + r"basic[ \t]+"
+    r"(?=[^\s\"'\\,;]{0,511}(?:[0-9+/=:@!#%&*]|" + _ESCAPED + r")"
+    r"|(?-i:[^\s\"'\\,;a-z]{0,511}[a-z][^\s\"'\\,;A-Z]{0,510}[A-Z]))"
+    r"((?:[^\s\"'\\,;$<{]|" + _ESCAPED + r")(?:[^\s\"'\\,;]|" + _ESCAPED + r"){2,})"
+)
+
+# "Basic <base64>" with no header name before it, or with the value in quotes, in brackets, after a
+# ':' or on the next line. _is_user_and_password then decides, so "basic JavaScript" stays. Values
+# under 8 characters are skipped, because short words can decode too: "Only" is base64 for ":yr".
+_BARE_BASIC = re.compile(
+    r"(?i:(?:(?<![a-z0-9])|" + _AFTER_ESCAPE + r")basic)(?:[\s:=(\[{<]|\\*[\"'`]|\\+[nrt])+"
+    r"((?:[A-Za-z0-9+/=]|" + _ESCAPED + r"){8,})"
+)
+
+
+def _unescape(match: re.Match[str]) -> str:
+    """The character that a match of _ESCAPED stands for."""
+    return {"b": "+", "d": "="}.get(match[0][-1].lower(), "/")
+
+
+def _is_user_and_password(value: str) -> bool:
+    """Whether a base64 value, JSON-escaped or not, decodes to user:password."""
+    # One substitution: a pass per character would rescan a long backslash run from every position.
+    value = re.sub(_ESCAPED, _unescape, value)
+    try:
+        return ":" in base64.b64decode(value, validate=True).decode()
+    except ValueError:  # not base64, or not text
+        return False
+
+
 def redact(text: str) -> str:
     """Return text with every credential-shaped span replaced by [REDACTED]."""
     text = _PRIVATE_KEY.sub(REDACTED, text)
@@ -265,6 +316,9 @@ def redact(text: str) -> str:
         + [m.span() for m in _SK_DASHED.finditer(text)]
         + [m.span() for m in _GITHUB_PAT.finditer(text)]
         + [m.span(1) for m in AUTH_TOKEN.finditer(text)]
+        + [m.span(1) for m in _URL_PASSWORD.finditer(text)]
+        + [m.span(1) for m in _AUTH_BASIC.finditer(text)]
+        + [m.span(1) for m in _BARE_BASIC.finditer(text) if _is_user_and_password(m[1])]
         + [
             m.span(m.lastindex or 0)
             for pattern in (USER_FLAG, DEEP_USER_FLAG)

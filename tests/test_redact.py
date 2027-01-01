@@ -1,3 +1,4 @@
+import base64
 import json
 import time
 
@@ -650,3 +651,184 @@ def test_redacts_modern_keys_next_to_escapes_and_punctuation(
 )
 def test_key_shaped_name_does_not_hide_the_secret_after_it(text: str, secret: str) -> None:
     assert secret not in redact(text)
+
+
+BASIC = "dXNlcjpwYXNzd29yZDEyMw=="
+
+
+def test_url_userinfo_password_is_redacted() -> None:
+    out = redact("postgres://admin:S3cretPassw0rd@db.internal:5432/app")
+    assert "S3cretPassw0rd" not in out
+
+
+def test_basic_auth_credential_is_redacted() -> None:
+    out = redact("Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==")
+    assert "dXNlcjpwYXNzd29yZDEyMw==" not in out
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("postgres://admin:pw1@db:5432/app", "postgres://admin:[REDACTED]@db:5432/app"),
+        ("redis://:hunter2@cache:6379/0", "redis://:[REDACTED]@cache:6379/0"),
+        ("postgres://app:p@ss@db/app", "postgres://app:[REDACTED]@db/app"),
+        ("postgres://me@srv:hunter2@db/app", "postgres://me@srv:[REDACTED]@db/app"),
+        ("http://o'brien:hunter2@h", "http://o'brien:[REDACTED]@h"),
+        (r"https:\/\/u:hunter2@host\/x", r"https:\/\/u:[REDACTED]@host\/x"),
+        ("http://a:1/b ftp://u:hunter2@h", "http://a:1/b ftp://u:[REDACTED]@h"),
+        ("mysql://u:12345@h/db", "mysql://u:[REDACTED]@h/db"),
+        (
+            '{"db":"postgres://u:hunter2@h","owner":"jo@x.com"}',
+            '{"db":"postgres://u:[REDACTED]@h","owner":"jo@x.com"}',
+        ),
+        (
+            '["http://localhost:8080","amqp://u:p@ss@h","jo@x.com"]',
+            '["http://localhost:8080","amqp://u:[REDACTED]@h","jo@x.com"]',
+        ),
+    ],
+)
+def test_url_password_exact_outputs(text: str, expected: str) -> None:
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize("scheme", ["postgres", "postgresql+asyncpg", "mongodb+srv", "HTTPS"])
+@pytest.mark.parametrize(
+    "password",
+    ["S3cretPassw0rd", "p;w,'x\"y}z", "a:b@c", "%2Fx%40y", "80)xyzzy", "x" * 5000],
+    ids=["plain", "symbols", "colon-at", "percent", "digits", "long"],
+)
+@pytest.mark.parametrize(
+    "wrap", ["{}", 'URL="{}"', "a\\n{}", "curl '{}' -v", '{{"a":"http://h:80","b":"{}"}}']
+)
+def test_url_password_is_redacted_in_every_shape(scheme: str, password: str, wrap: str) -> None:
+    out = redact(wrap.format(f"{scheme}://user:{password}@host/db"))
+    assert password not in out
+    assert password[-5:] not in out
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"Authorization: Basic {BASIC}", "Authorization: Basic [REDACTED]"),
+        ("Authorization: Basic admin:hunter2", "Authorization: Basic [REDACTED]"),
+        ("Authorization: Basic dTpw", "Authorization: Basic [REDACTED]"),
+        ("Authorization: Basic hunter22", "Authorization: Basic [REDACTED]"),
+        # Not UTF-8 once decoded, so only the header gives these away.
+        (r"Authorization: Basic avZyZzpw5DU1d\/ZyZA==", "Authorization: Basic [REDACTED]"),
+        (r"Authorization: Basic abcd\/efgh", "Authorization: Basic [REDACTED]"),
+        (f"Authorization: Basic\n {BASIC}", "Authorization: Basic\n [REDACTED]"),
+        (f'Authorization: Basic "{BASIC}"', 'Authorization: Basic "[REDACTED]"'),
+        (f"Authorization: Basic: {BASIC}", "Authorization: Basic: [REDACTED]"),
+        (f"Authorization: Basic <{BASIC}>", "Authorization: Basic <[REDACTED]>"),
+        (f"the header is Basic {BASIC}.", "the header is Basic [REDACTED]."),
+        ("Basic dXNlcjpwYXNz", "Basic [REDACTED]"),
+        ("Basic dTo6cA==", "Basic [REDACTED]"),
+    ],
+)
+def test_basic_credential_exact_outputs(text: str, expected: str) -> None:
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        "user:password123",
+        ":personal-access-token",
+        "u:hunter2\n",
+        "jörg:pä55wörd",
+        # Its base64 has '/' and '+', and is not UTF-8 if the '+' is read as '/'.
+        "u:xk€??>>??>>secret",
+        "u:" + "p" * 5000,
+    ],
+    ids=["plain", "no-user", "newline", "utf-8", "slash-plus", "long"],
+)
+@pytest.mark.parametrize(
+    ("slash", "plus", "equals"),
+    [("/", "+", "="), (r"\/", "+", "="), (r"\\\/", "+", "="), (r"\u002F", r"\u002B", r"\u003d")],
+)
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "Basic C",
+        "basic C",
+        "Basic 'C'",
+        r"Basic\nC",
+        "Basic (C)",
+        "Basic [{C}]",
+        "basic=C",
+        "Authorization: Basic C",
+        "curl -H 'Authorization: Basic C' https://host",
+        '{"Authorization":"Basic C"}',
+        r"{\"Authorization\": \"Basic C\"}",
+        "headers['Authorization'] = 'Basic C'",
+        "HTTP_AUTHORIZATION=Basic C",
+        r"GET /\nProxy-Authorization: Basic C",
+        "token: Basic C",
+        "auth = 'Basic C'",
+    ],
+)
+def test_basic_credential_is_redacted_in_every_shape(
+    shape: str, slash: str, plus: str, equals: str, pair: str
+) -> None:
+    credential = base64.b64encode(pair.encode()).decode()
+    credential = credential.replace("/", slash).replace("+", plus).replace("=", equals)
+    # Comparing the whole output also catches a tail left after an escaped character.
+    assert redact(shape.replace("C", credential)) == shape.replace("C", "[REDACTED]")
+
+
+def test_overlapping_matches_leave_no_part_of_the_password() -> None:
+    # The key=value match stops at ';', inside the URL's password.
+    assert redact("password=postgres://u:first;second@h/db") == "[REDACTED]@h/db"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http://localhost:8080/path",
+        "see http://example.com:8080/path@v2",
+        "http://localhost:3000?email=a@b.com",
+        "ssh://git@github.com:22/org/repo",
+        "git@github.com:org/repo.git",
+        "https://user@example.com",
+        '{"api":"http://localhost:8080","name":"svc","owner":"jo@x.com"}',
+        '{"api":"http://localhost","owner":"jo@x.com"}',
+        r"{\"api\":\"http://localhost:8080\",\"owner\":\"jo@x.com\"}",
+        "{api:'http://localhost:8080',owner:'jo@x.com'}",
+        '<a href="http://localhost:8080">jo@x.com</a>',
+        "[{url:http://localhost:8080},{owner:jo@x.com}]",
+        "use Basic auth over HTTPS only",
+        "Basic Authentication",
+        "Basic Overview",
+        "Basic Only",
+        "basic JavaScript and TypeScript",
+        "Authorization: Basic authentication is weak",
+        "Authorization: Basic YOUR_CREDENTIALS_HERE",
+        "Authorization: Basic <credentials>",
+        "Authorization: Basic $CREDS",
+        "Authorization: Basic ${CREDS_B64}",
+        "Authorization: Basic {token1}",
+        "Authorization: Basic <user:password>",
+        "Authorization: Basic\nSomething happened here",
+        "headers = {'Authorization': 'Basic ' + encoded}",
+    ],
+)
+def test_urls_and_basic_without_a_credential_are_kept(text: str) -> None:
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("x://", ""),
+        ("basic ", ""),
+        ("basic aaaaaaaa", "/"),
+        ("basic aaaaaaaa", "u002b"),
+        ("basic aaaaaaaa", "u003d"),
+        ("authorization: basic a", ""),
+    ],
+)
+def test_long_backslash_runs_stay_fast(start: str, end: str) -> None:
+    text = start + "\\" * 100_000 + end
+    began = time.monotonic()
+    assert redact(text) == text
+    assert time.monotonic() - began < 5
