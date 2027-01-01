@@ -159,10 +159,11 @@ conversation history.
   bearer tokens, `key=value` secrets (`api_key`, `token`, `secret`, `password` and similar, also
   when the key is quoted, as in JSON or Python dicts: `"api_key": "..."`, or assigned with Go's
   `:=`), longer names such as `AWS_SECRET_ACCESS_KEY` and `DB_PASSWORD_PROD`, the value of an
-  `Authorization: Token` header, `sk-` keys, GitHub, AWS and Slack tokens, JWTs and whole private
-  key blocks. Other forms of a name can be missed, for example `db_password_prod` or
-  `ENCRYPTION_KEY`. It is pattern-based and will not catch every secret, so do not type secrets you
-  cannot afford to have stored.
+  `Authorization: Token` header, passwords in URLs (`scheme://user:password@host`), Basic auth
+  credentials, `sk-` keys, GitHub, AWS and Slack tokens, JWTs and whole private key blocks. Other
+  forms of a name can be missed, for example `db_password_prod` or `ENCRYPTION_KEY`. It is
+  pattern-based and will not catch every secret, so do not type secrets you cannot afford to have
+  stored.
 - A quoted `key=value` secret is replaced whole, spaces included, when its opening quote comes
   directly after the `:`, `=` or `=>` (spaces allowed), it is on one line and it has 6 to 4096
   characters. A value whose inner quotes are doubled or re-opened (`'it''s ...'`, `'it'\''s ...'`)
